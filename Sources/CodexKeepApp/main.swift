@@ -63,8 +63,7 @@ private extension CodexAppUpdateService.UpdateResult {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settingsStore = SettingsStore()
-    private let backupService = BackupService()
-    private let peerSyncService = PeerSyncService()
+    private let peerSyncService = PeerSyncService(allowLegacy: false)
     private let automationMoveService = AutomationMoveService()
     private let codexAppUpdateService = CodexAppUpdateService()
     private let statusItem = NSStatusBar.system.statusItem(withLength: 30)
@@ -227,12 +226,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         presentation.error = lastError?.localizedDescription
         presentation.activity = isDeploying ? "Restoring" : isBackingUp ? "Saving" : isPullingRepositories ? "Pulling" : lastError != nil ? "Needs attention" : "Ready"
         let settings = settingsStore.settings
+        let result = lastResult
+        presentation.reviews = result?.growthReviews ?? []
         let requestID = UUID()
         overviewRequestID = requestID
         Task.detached {
             let machines = MachineOverviewService().machines(settings: settings)
+            let cloud = result.map(CheckIn.uploadStatus) ?? ("Checking backup status", false)
+            let categories = Dictionary(grouping: DefaultBackupItems.items(), by: \.categoryID)
+                .values.compactMap(\.first).sorted { $0.categoryName.localizedStandardCompare($1.categoryName) == .orderedAscending }
             await MainActor.run {
                 guard self.overviewRequestID == requestID else { return }
+                self.presentation.categories = categories
+                self.presentation.cloudStatus = cloud.0
+                var issues = result?.manifest.warnings ?? []
+                if cloud.1 { issues.insert(cloud.0, at: 0) }
+                let stale = machines.filter { !$0.isCurrent && $0.isTrusted &&
+                    Date().timeIntervalSince($0.lastBackupAt ?? .distantPast) > Double(max(5, settings.backupIntervalMinutes) * 120) }
+                if !stale.isEmpty { issues.append("Waiting for a recent check-in from " + stale.map(\.name).joined(separator: ", ")) }
+                for machine in machines where !machine.isCurrent && machine.isTrusted && machine.awaitingGeneration {
+                    issues.append("Waiting for the latest sync files from \(machine.name)")
+                }
+                if let count = result?.growthReviews.count, count > 0 { issues.append("\(count) outgoing folders need review") }
+                if let count = result?.pendingReviewCount, count > 0 { issues.append("\(count) peer changes need review") }
+                if let skipped = self.lastPeerSyncResult?.skippedItemCount, skipped > 0 {
+                    issues.append("\(skipped) files awaiting download")
+                }
+                if !self.presentation.isBusy, self.lastError == nil, !issues.isEmpty {
+                    self.presentation.error = issues.joined(separator: "\n")
+                    self.presentation.activity = "Needs attention"
+                    self.presentation.status = issues[0]
+                }
                 self.presentation.machines = machines.map { machine in
                     guard machine.isCurrent, let result = self.lastResult else { return machine }
                     return MachineOverview(name: machine.name, isCurrent: true, isTrusted: false,
@@ -254,7 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .reviewChanges: reviewPeerChanges()
         case .manageAutomations: manageAutomations()
         case .autoSync: toggleAutoSync()
-        case .repositoryDevFiles: toggleRepositoryDevFiles()
+        case let .category(item, backup, sync): changeCategory(item, backup: backup, sync: sync)
+        case let .approve(review): approveGrowth(review)
         case .secondaryMode: toggleSecondaryMachineMode()
         case .pullRepositories: pullRepositoriesNow()
         case .updateCodex: updateCodexAppNow()
@@ -297,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            return "Last synced \(relativeSyncTime(since: result.manifest.createdAt))"
+            return "Last local check \(relativeSyncTime(since: result.manifest.createdAt))"
         }
 
         return "Codex Keep is ready"
@@ -328,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func backUpNow() {
-        runBackup()
+        runBackup(forceDaily: true)
     }
 
     @objc private func openBackupFolder() {
@@ -358,10 +383,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             }
 
-            let refreshedBackupResult = try BackupService().runBackup(settings: settingsStore.settings)
             let plans = try peerSyncService.makePlans(
                 settings: settingsStore.settings,
-                localManifest: refreshedBackupResult.manifest
+                localManifest: backupResult.manifest
             )
             guard let selectedItemIDs = presentPeerSyncPlans(plans) else {
                 return
@@ -376,7 +400,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 settings = result.updatedSettings
             }
             lastPeerSyncResult = result
-            lastResult = try BackupService().runBackup(settings: settingsStore.settings)
+            lastResult = result.appliedItemCount + result.deletedItemCount + result.conflictCopyCount > 0
+                ? try BackupService().runBackup(settings: settingsStore.settings) : backupResult
             presentPeerSyncSuccess(result)
         } catch {
             lastError = error
@@ -425,8 +450,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = NSOpenPanel()
         panel.title = "Choose Codex Keep Backup"
         panel.prompt = "Review"
-        panel.message = "Choose a Codex Keep latest or snapshot folder, or choose a machine folder to use its latest backup."
-        panel.canChooseFiles = false
+        panel.message = "Choose a Core or Operational ZIP, or an older backup folder."
+        panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
@@ -457,6 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.deployPhase = "Reviewing restore"
                     self.rebuildMenu()
                     guard let selectedItemIDs = self.presentDeployPlan(plan) else {
+                        plan.removeTemporaryFiles()
                         self.finishDeploy()
                         return
                     }
@@ -465,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.rebuildMenu()
                     let settings = self.settingsStore.settings
                     Task.detached {
+                        defer { plan.removeTemporaryFiles() }
                         let deployResult = Result {
                             try DeployService().deploy(
                                 plan: plan,
@@ -654,30 +681,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildMenu()
     }
 
-    @objc private func toggleRepositoryDevFiles() {
-        if !settingsStore.settings.syncRepositoryDevFiles {
+    private func changeCategory(_ item: BackupItem, backup: Bool, sync: Bool) {
+        guard presentation.canChangeSettings else { return }
+        if item.syncsRepositoryDevFiles && (backup && !settingsStore.settings.isEnabled(item) ||
+            sync && !settingsStore.settings.syncs(item)) {
             let alert = NSAlert()
-            alert.messageText = "Sync local repo dev files?"
-            alert.informativeText = "Codex Keep will back up and sync selected local development files, including repo .env files, local settings files, .vscode settings, and ~/.aws/credentials. Repository files only sync when the same repo exists on both trusted Macs."
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Enable")
+            alert.messageText = "Include \(item.categoryName)?"
+            alert.informativeText = "These files can contain credentials. Anyone with access to the backup folder can read them." +
+                (sync ? " Trusted Macs with this category enabled can also apply them." : "")
+            alert.addButton(withTitle: "Include")
             alert.addButton(withTitle: "Cancel")
-
-            guard alert.runModal() == .alertFirstButtonReturn else {
-                return
-            }
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-
         do {
-            try settingsStore.update { settings in
-                settings.syncRepositoryDevFiles.toggle()
-            }
-            runBackup()
-        } catch {
-            presentError(error, messageText: "Codex Keep could not update local repo dev file sync.")
-        }
+            try settingsStore.update { $0.setCategory(item, backup: backup, sync: sync) }
+        } catch { presentError(error) }
+    }
 
-        rebuildMenu()
+    private func approveGrowth(_ review: GrowthReview) {
+        guard presentation.canChangeSettings else { return }
+        let alert = NSAlert()
+        alert.messageText = "Share this version with trusted Macs?"
+        alert.informativeText = review.summary + "\n\nOnly this exact set of files is approved. Future growth will be checked again."
+        alert.addButton(withTitle: "Share This Version")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try settingsStore.update { $0.approvedGrowth[review.id] = review.signature }
+            runBackup()
+        } catch { presentError(error) }
     }
 
     @objc private func toggleSecondaryMachineMode() {
@@ -798,7 +830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func runBackup() {
+    private func runBackup(forceDaily: Bool = false) {
         guard !isBackingUp && !isDeploying else {
             return
         }
@@ -820,7 +852,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.resetBackupRunLog()
             Self.logBackupPhase("Backup run started with Codex Keep \(Self.appVersionDescription())")
             let result = Result {
-                try Self.runBackupAndPeerSync(settings: settings)
+                try Self.runBackupAndPeerSync(settings: settings, forceDaily: forceDaily)
             }
 
             let elapsed = Date().timeIntervalSince(startedAt)
@@ -919,6 +951,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func normalizedBackupSourceURL(from selectedURL: URL) -> URL {
+        let core = selectedURL.appendingPathComponent("Archives/Core")
+        if let zip = try? FileManager.default.contentsOfDirectory(at: core, includingPropertiesForKeys: nil)
+            .filter({ $0.pathExtension == "zip" }).max(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            return zip
+        }
         let manifestURL = selectedURL.appendingPathComponent("manifest.json")
         if FileManager.default.fileExists(atPath: manifestURL.path) {
             return selectedURL
@@ -1190,9 +1227,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    nonisolated private static func runBackupAndPeerSync(settings: BackupSettings) throws -> BackupAndPeerSyncResult {
+    nonisolated private static func runBackupAndPeerSync(settings: BackupSettings, forceDaily: Bool) throws -> BackupAndPeerSyncResult {
         let backupService = BackupService()
         let peerSyncService = PeerSyncService(
+            allowLegacy: false,
+            manifestWaitDuration: 0,
             peerDownloadWaitDuration: 0,
             diagnosticLog: Self.logBackupPhase
         )
@@ -1206,7 +1245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             logBackupPhase("No pending automation moves installed")
         }
         logBackupPhase("Running local backup")
-        var backupResult = try backupService.runBackup(settings: workingSettings)
+        var backupResult = try backupService.runBackup(settings: workingSettings, forceDaily: forceDaily)
 
         logBackupPhase("Recording local sync state")
         let settingsAfterLocalState = peerSyncService.settingsByRecordingLocalState(
@@ -1256,14 +1295,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let suffix = remainingCount > 0 ? ", +\(remainingCount) more" : ""
                     logBackupPhase("Skipped \(applied.skippedItemCount) peer sync items still downloading: \(skippedPaths)\(suffix)")
                 }
-                logBackupPhase("Refreshing backup after peer sync")
-                backupResult = try backupService.runBackup(settings: workingSettings)
-            } else if workingSettings != settingsAfterLocalState {
-                logBackupPhase("Refreshing backup after unchanged peer files")
-                backupResult = try backupService.runBackup(settings: workingSettings)
+                if applied.appliedItemCount > 0 {
+                    logBackupPhase("Recording applied peer changes")
+                    backupResult = try backupService.runBackup(settings: workingSettings)
+                }
             }
+            backupResult.pendingReviewCount = plans.reduce(0) { $0 + $1.reviewItemCount }
         }
 
+        try CheckIn.publish(settings: workingSettings, result: backupResult)
+        let health = CheckIn.uploadStatus(result: backupResult)
+        logBackupPhase(health.0)
+        for warning in backupResult.manifest.warnings { logBackupPhase(warning) }
+        logBackupPhase("Core archive \(backupResult.latestURL.lastPathComponent), operational archive \(backupResult.dailyURL?.lastPathComponent ?? "off"), \(backupResult.growthReviews.count) folders held for review")
         logBackupPhase("Backup run finished")
         return BackupAndPeerSyncResult(
             backupResult: backupResult,
@@ -1593,7 +1637,8 @@ private struct PeerSyncReviewView: View {
     }
 
     private func statusText(for item: PeerSyncPlanItem) -> String {
-        switch item.status {
+        if item.heldForReview { return "large change from \(item.peerName)" }
+        return switch item.status {
         case .incomingNew:
             "new from \(item.peerName)"
         case .incomingChanged:

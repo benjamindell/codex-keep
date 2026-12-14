@@ -357,8 +357,8 @@ public final class AutomationMoveService {
                 return nil
             }
 
-            try? fileManager.startDownloadingUbiquitousItem(at: url)
-            try? fileManager.startDownloadingUbiquitousItem(at: url.appendingPathComponent("manifest.json"))
+            SyncFileReadiness.request(url)
+            SyncFileReadiness.request(url.appendingPathComponent("manifest.json"))
             guard isReadyForImmediateRead(url.appendingPathComponent("manifest.json")) else {
                 return nil
             }
@@ -392,7 +392,7 @@ public final class AutomationMoveService {
                 .appendingPathComponent("Automations", isDirectory: true)
                 .appendingPathComponent(item.id, isDirectory: true)
 
-            try? fileManager.startDownloadingUbiquitousItem(at: automationURL)
+            SyncFileReadiness.request(automationURL)
             return directoryIsReadyForImmediateRead(automationURL, expected: item)
         }
     }
@@ -402,7 +402,7 @@ public final class AutomationMoveService {
         expected: AutomationMoveManifestItem
     ) -> Bool {
         let configurationURL = url.appendingPathComponent("automation.toml")
-        try? fileManager.startDownloadingUbiquitousItem(at: configurationURL)
+        SyncFileReadiness.request(configurationURL)
         guard fileManager.fileExists(atPath: configurationURL.path),
               isReadyForImmediateRead(configurationURL)
         else {
@@ -431,7 +431,7 @@ public final class AutomationMoveService {
                 continue
             }
 
-            try? fileManager.startDownloadingUbiquitousItem(at: childURL)
+            SyncFileReadiness.request(childURL)
             guard isReadyForImmediateRead(childURL) else {
                 return false
             }
@@ -444,8 +444,8 @@ public final class AutomationMoveService {
 
     private func prepareMoveForConsumption(moveURL: URL, waitUntil deadline: Date) throws -> PreparedAutomationMove? {
         let manifestURL = moveURL.appendingPathComponent("manifest.json")
-        try? fileManager.startDownloadingUbiquitousItem(at: moveURL)
-        try? fileManager.startDownloadingUbiquitousItem(at: manifestURL)
+        SyncFileReadiness.request(moveURL)
+        SyncFileReadiness.request(manifestURL)
         guard waitUntilReadyForImmediateRead(manifestURL, deadline: deadline) else {
             return nil
         }
@@ -486,8 +486,8 @@ public final class AutomationMoveService {
 
     private func preparedMovePayloadExtractionURL(moveURL: URL) throws -> URL? {
         let payloadURL = moveURL.appendingPathComponent(PayloadArchive.fileName)
-        try? fileManager.startDownloadingUbiquitousItem(at: moveURL)
-        try? fileManager.startDownloadingUbiquitousItem(at: payloadURL)
+        SyncFileReadiness.request(moveURL)
+        SyncFileReadiness.request(payloadURL)
 
         guard fileManager.fileExists(atPath: payloadURL.path), isReadyForImmediateRead(payloadURL) else {
             return nil
@@ -507,7 +507,7 @@ public final class AutomationMoveService {
 
     private func waitUntilReadyForImmediateRead(_ url: URL, deadline: Date) -> Bool {
         repeat {
-            try? fileManager.startDownloadingUbiquitousItem(at: url)
+            SyncFileReadiness.request(url)
             if isReadyForImmediateRead(url) {
                 return true
             }
@@ -610,7 +610,7 @@ public final class AutomationMoveService {
         settings: BackupSettings,
         now: Date
     ) throws -> URL {
-        let snapshotURL = machineRoot(settings: settings, machineName: Machine.currentName())
+        let snapshotURL = settings.workRoot
             .appendingPathComponent("Automation Move Safety", isDirectory: true)
             .appendingPathComponent(timestamp(for: now), isDirectory: true)
 

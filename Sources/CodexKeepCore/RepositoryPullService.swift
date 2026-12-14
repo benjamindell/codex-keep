@@ -291,12 +291,11 @@ public final class RepositoryPullService {
         process.standardOutput = outputPipe
         process.standardError = errorPipe
 
-        try process.run()
+        // Observe exit before launching. Fast Git commands can exit before a worker
+        // scheduled after run() starts waiting on a different thread's run loop.
         let semaphore = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            process.waitUntilExit()
-            semaphore.signal()
-        }
+        process.terminationHandler = { _ in semaphore.signal() }
+        try process.run()
 
         if semaphore.wait(timeout: .now() + commandTimeout) == .timedOut {
             if process.isRunning {

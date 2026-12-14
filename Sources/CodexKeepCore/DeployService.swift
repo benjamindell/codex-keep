@@ -29,6 +29,12 @@ public struct DeployPlan: Equatable, Sendable {
     public var items: [DeployPlanItem]
     public var warnings: [String]
 
+    fileprivate var extractionDirectory: URL?
+
+    public func removeTemporaryFiles() {
+        if let extractionDirectory { try? FileManager.default.removeItem(at: extractionDirectory) }
+    }
+
     public var changedItemCount: Int {
         items.filter { $0.status == .changed || $0.status == .new }.count
     }
@@ -84,6 +90,19 @@ public final class DeployService {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         items: [BackupItem]? = nil
     ) throws -> DeployPlan {
+        if sourceURL.pathExtension.lowercased() == "zip" {
+            let temp = fileManager.temporaryDirectory.appendingPathComponent("KeepRestore-\(UUID().uuidString)")
+            do {
+                try fileManager.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                try PayloadArchive.extract(archiveURL: sourceURL, to: temp)
+                var plan = try makePlan(sourceURL: temp, homeDirectory: homeDirectory, items: items)
+                plan.extractionDirectory = temp
+                return plan
+            } catch {
+                try? fileManager.removeItem(at: temp)
+                throw error
+            }
+        }
         let standardizedSourceURL = sourceURL.standardizedFileURL
         let manifestURL = standardizedSourceURL.appendingPathComponent("manifest.json")
 
@@ -96,7 +115,20 @@ public final class DeployService {
             throw DeployServiceError.unsupportedManifestVersion(manifest.schemaVersion)
         }
 
-        let restoreItems = items ?? DefaultBackupItems.items(homeDirectory: homeDirectory, fileManager: fileManager)
+        var restoreItems = items ?? DefaultBackupItems.items(homeDirectory: homeDirectory, fileManager: fileManager)
+        // Discover eligible Markdown categories in the backup too, for a fresh Mac.
+        if items == nil {
+            let known = Set(restoreItems.map(\.id))
+            let codex = standardizedSourceURL.appendingPathComponent("Codex")
+            let existing = Set(restoreItems.map(\.destinationPath))
+            for var item in DefaultBackupItems.discoveredMarkdownFolders(in: codex, excluding: [], fileManager: fileManager)
+                where !known.contains(item.id) && !existing.contains(item.destinationPath) {
+                item.sourcePath = homeDirectory.appendingPathComponent(".codex").appendingPathComponent(
+                    URL(fileURLWithPath: item.sourcePath).lastPathComponent
+                ).path
+                restoreItems.append(item)
+            }
+        }
         let restoreItemsByID = Dictionary(uniqueKeysWithValues: restoreItems.map { ($0.id, $0) })
         let copiedManifestItems = manifest.items.filter { $0.status == .copied }
         var planItems: [DeployPlanItem] = []
@@ -137,7 +169,28 @@ public final class DeployService {
                 continue
             }
 
-            if manifestItem.id == "codex-automations" {
+            if backupItem.categoryID == "repositories" {
+                // A repository backup contains only local development files. Never
+                // replace the checkout, its .git folder or unselected files.
+                let source = standardizedSourceURL.appendingRelativePath(backupItem.destinationPath)
+                let repo = URL(fileURLWithPath: backupItem.sourcePath).resolvingSymlinksInPath()
+                for path in try regularFilePaths(in: source).sorted() where BackupItem.isRepositoryFile(path) {
+                    let target = repo.appendingRelativePath(path)
+                    var directory: ObjCBool = false
+                    guard target.resolvingSymlinksInPath().path == target.path,
+                          !fileManager.fileExists(atPath: target.path, isDirectory: &directory) || !directory.boolValue
+                    else {
+                        warnings.append("Skipped unsafe repository destination \(path).")
+                        continue
+                    }
+                    planItems.append(try planItem(
+                        id: "\(backupItem.id)/\(path)", parentID: backupItem.id,
+                        displayName: "\(repo.lastPathComponent)/\(path)",
+                        sourceRelativePath: "\(backupItem.destinationPath)/\(path)",
+                        targetURL: target, sourceRootURL: standardizedSourceURL
+                    ))
+                }
+            } else if manifestItem.id == "codex-automations" {
                 let automationItems = try automationPlanItems(
                     backupItem: backupItem,
                     sourceRootURL: standardizedSourceURL,
@@ -275,7 +328,7 @@ public final class DeployService {
 
     private func automationSnapshotIsReady(at url: URL, expected: BackupManifestItem) -> Bool {
         let configurationURL = url.appendingPathComponent("automation.toml")
-        try? fileManager.startDownloadingUbiquitousItem(at: configurationURL)
+        SyncFileReadiness.request(configurationURL)
         guard fileManager.fileExists(atPath: configurationURL.path),
               isReadyForImmediateRead(configurationURL),
               let enumerator = fileManager.enumerator(
@@ -298,7 +351,7 @@ public final class DeployService {
                 continue
             }
 
-            try? fileManager.startDownloadingUbiquitousItem(at: childURL)
+            SyncFileReadiness.request(childURL)
             guard isReadyForImmediateRead(childURL),
                   let size = try? childURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
             else {
@@ -366,9 +419,7 @@ public final class DeployService {
         settings: BackupSettings,
         now: Date
     ) throws -> URL {
-        let machineRoot = URL(fileURLWithPath: settings.destinationRootPath)
-            .standardizedFileURL
-            .appendingPathComponent(Machine.currentName(), isDirectory: true)
+        let machineRoot = settings.workRoot
         let safetySnapshotURL = machineRoot
             .appendingPathComponent("Restore Safety", isDirectory: true)
             .appendingPathComponent(safetySnapshotFolderName(for: now), isDirectory: true)

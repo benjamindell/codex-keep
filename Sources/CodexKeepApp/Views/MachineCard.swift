@@ -4,6 +4,7 @@ import SwiftUI
 struct MachineCard: View {
     let machine: MachineOverview
     var activity: String? = nil
+    var cloudStatus: String = ""
     var backupIntervalMinutes = 30
     var trust: Binding<Bool>? = nil
     var remove: (() -> Void)? = nil
@@ -52,7 +53,7 @@ struct MachineCard: View {
                 if let activity {
                     Text(activity).lineLimit(1).truncationMode(.middle)
                 } else if let date = machine.lastBackupAt {
-                    Text("Last backup")
+                    Text(machine.isCurrent ? "Local check" : "Last seen")
                     Text(date, style: .relative)
                     Text("ago")
                 } else {
@@ -61,8 +62,11 @@ struct MachineCard: View {
                 Spacer(minLength: 0)
             }
             .font(.system(size: 10)).foregroundStyle(.secondary)
-            .help(machine.lastBackupAt.map { "Last published backup: \($0.formatted(date: .abbreviated, time: .standard))" }
+            .help(machine.lastBackupAt.map { "Last check-in or backup: \($0.formatted(date: .abbreviated, time: .standard))" }
                   ?? "Waiting for a locally readable backup manifest. Role information appears after this Mac runs the updated app.")
+            if machine.isCurrent && !cloudStatus.isEmpty {
+                Text(cloudStatus).font(.system(size: 10)).foregroundStyle(.secondary)
+            }
             if !machine.isCurrent, let trust {
                 Divider()
                 HStack {

@@ -32,33 +32,64 @@ public final class BackupService {
     public func runBackup(
         settings: BackupSettings,
         items: [BackupItem] = DefaultBackupItems.items(),
-        now: Date = Date()
+        now: Date = Date(),
+        forceDaily: Bool = false
     ) throws -> BackupResult {
-        let machineName = Machine.currentName()
-        let machineRoot = URL(fileURLWithPath: settings.destinationRootPath)
-            .standardizedFileURL
-            .appendingPathComponent(machineName, isDirectory: true)
-        let latestURL = machineRoot.appendingPathComponent("latest", isDirectory: true)
-        let snapshotsURL = machineRoot.appendingPathComponent("Snapshots", isDirectory: true)
-        let stagingURL = machineRoot.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
-
-        try fileManager.createDirectory(at: machineRoot, withIntermediateDirectories: true)
+        let machineRoot = URL(fileURLWithPath: settings.destinationRootPath).standardizedFileURL
+            .appendingPathComponent(Machine.currentName(), isDirectory: true)
+        let work = settings.workRoot
+        try fileManager.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let staging = work.appendingPathComponent(".staging-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? fileManager.removeItem(at: staging) }
         var warnings: [String] = []
         do {
-            try BackupRetentionPolicy.pruneMachineRoot(
-                machineRoot,
-                fileManager: fileManager,
-                now: now
-            )
+            try BackupRetentionPolicy.pruneMachineRoot(work, fileManager: fileManager, now: now)
         } catch {
-            warnings.append("Backup housekeeping could not finish: \(error.localizedDescription)")
+            warnings.append("Local housekeeping failed. \(error.localizedDescription)")
         }
-        try fileManager.createDirectory(at: stagingURL, withIntermediateDirectories: true)
 
+        let enabled = items.filter(settings.isEnabled)
+        let core = enabled.filter { !settings.isDaily($0) }
+        let daily = enabled.filter(settings.isDaily)
+        let archives = ArchiveStore(machineRoot: machineRoot, work: work, now: now)
+        let coreURL = staging.appendingPathComponent("Core")
+        let manifest = try stage(core, at: coreURL, settings: settings, now: now)
+        let latest = try archives.publish(manifest, from: coreURL, group: "Core")
+        var result = BackupResult(manifest: manifest, latestURL: latest)
+        let selection = SyncSelection(settings: settings, items: items)
+        let publication = try publishSyncGeneration(
+            in: machineRoot, from: coreURL, manifest: manifest, now: now,
+            selection: selection, approvals: settings.approvedGrowth
+        )
+        result.growthReviews = publication.holds
+        result.generationURL = publication.url.resolvingSymlinksInPath()
+        if !daily.isEmpty {
+            do {
+                if !forceDaily, let existing = archives.checkedToday(items: daily) {
+                    result.dailyURL = existing
+                } else {
+                    let dailyURL = staging.appendingPathComponent("Operational")
+                    let data = try stage(daily, at: dailyURL, settings: settings, now: now)
+                    result.dailyURL = try archives.publish(data, from: dailyURL, group: "Operational")
+                    warnings += data.warnings
+                }
+            } catch {
+                warnings.append("Operational backup failed. \(error.localizedDescription)")
+            }
+        }
+        result.manifest.warnings += warnings
+        return result
+    }
+
+    private func stage(_ items: [BackupItem], at stagingURL: URL, settings: BackupSettings, now: Date) throws -> BackupManifest {
+        try fileManager.createDirectory(at: stagingURL, withIntermediateDirectories: true)
+        let machineName = Machine.currentName()
+        var warnings: [String] = []
         var manifestItems: [BackupManifestItem] = []
         var manifestFiles: [BackupManifestFile] = []
 
-        for item in items where settings.isEnabled(item) {
+        for item in items {
             let sourceURL = URL(fileURLWithPath: item.sourcePath).standardizedFileURL
             let destinationURL = stagingURL.appendingRelativePath(item.destinationPath)
 
@@ -137,53 +168,33 @@ public final class BackupService {
 
         let manifestData = try encoder.encode(manifest)
         try manifestData.write(to: stagingURL.appendingPathComponent("manifest.json"), options: .atomic)
-        try publishPayloadArchive(from: stagingURL, machineRoot: machineRoot)
-        try publishSyncGeneration(
-            in: machineRoot,
-            from: stagingURL,
-            manifest: manifest,
-            now: now
-        )
-        try publishBackupContents(to: latestURL, from: stagingURL)
-        try publishDailySnapshot(in: snapshotsURL, from: stagingURL, now: now)
-        try pruneDailySnapshots(in: snapshotsURL, keeping: 7)
-        try removeManagedDuplicateFolders(in: machineRoot, baseNames: ["latest", "Snapshots"])
-        try removeManagedDuplicateFolders(in: latestURL, baseNames: managedTopLevelFolderNames(for: items, settings: settings))
-        try removeDuplicateSnapshotFolders(in: snapshotsURL)
-        try fileManager.removeItem(at: stagingURL)
-
-        return BackupResult(manifest: manifest, latestURL: latestURL)
-    }
-
-    private func publishPayloadArchive(from stagingURL: URL, machineRoot: URL) throws {
-        let temporaryArchiveURL = machineRoot.appendingPathComponent(".payload-\(UUID().uuidString).zip")
-        defer {
-            if fileManager.fileExists(atPath: temporaryArchiveURL.path) {
-                try? fileManager.removeItem(at: temporaryArchiveURL)
-            }
-        }
-
-        try PayloadArchive.create(contentsOf: stagingURL, archiveURL: temporaryArchiveURL)
-        try fileManager.copyItem(
-            at: temporaryArchiveURL,
-            to: stagingURL.appendingPathComponent(PayloadArchive.fileName)
-        )
+        return manifest
     }
 
     private func publishSyncGeneration(
         in machineRoot: URL,
         from stagingURL: URL,
         manifest: BackupManifest,
-        now: Date
-    ) throws {
+        now: Date,
+        selection: SyncSelection,
+        approvals: [String: String]
+    ) throws -> (url: URL, holds: [GrowthReview]) {
         let generationsURL = SyncGenerationLayout.generationsURL(in: machineRoot)
         let blobsURL = SyncGenerationLayout.blobsURL(in: machineRoot)
         try fileManager.createDirectory(at: generationsURL, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: blobsURL, withIntermediateDirectories: true)
 
-        let syncableFiles = manifest.files.filter {
-            SyncPathPolicy.isSyncable($0.backupRelativePath)
+        let previousURL = try fileManager.contentsOfDirectory(at: generationsURL, includingPropertiesForKeys: nil,
+            options: .skipsHiddenFiles).filter { $0.pathExtension == "json" }.max { $0.lastPathComponent < $1.lastPathComponent }
+        let previous = previousURL.flatMap { url -> BackupManifest? in
+            guard SyncFileReadiness.isMaterialized(url, fileManager: fileManager),
+                  let data = try? Data(contentsOf: url) else { return nil }
+            return try? decoder.decode(BackupManifest.self, from: data)
         }
+        let candidates = manifest.files.filter { selection.contains($0.backupRelativePath) }
+        let holds = GrowthReview.holds(candidates, previous: previous?.files ?? [], approvals: approvals)
+        let held = Set(holds.map(\.id))
+        let syncableFiles = candidates.filter { !held.contains(GrowthReview.group($0.backupRelativePath)) }
         for file in syncableFiles {
             try publishSyncBlob(
                 for: file,
@@ -197,14 +208,23 @@ public final class BackupService {
             schemaVersion: manifest.schemaVersion,
             createdAt: manifest.createdAt,
             machineName: manifest.machineName,
-            items: manifest.items,
+            items: [],
             files: syncableFiles,
             tombstones: manifest.tombstones.filter {
-                SyncPathPolicy.isSyncable($0.backupRelativePath)
+                selection.contains($0.backupRelativePath) && !held.contains(GrowthReview.group($0.backupRelativePath))
             },
-            warnings: manifest.warnings,
+            warnings: [],
             secondaryMachineMode: manifest.secondaryMachineMode
         )
+        if let previous, let previousURL,
+           previous.machineName == manifest.machineName,
+           previous.secondaryMachineMode == manifest.secondaryMachineMode,
+           previous.tombstones == syncManifest.tombstones,
+           previous.files.elementsEqual(syncableFiles, by: {
+               $0.backupRelativePath == $1.backupRelativePath && $0.sha256 == $1.sha256
+           }) {
+            return (previousURL, holds)
+        }
         let generationFileName = SyncGenerationLayout.generationFileName(now: now)
         let generationURL = generationsURL.appendingPathComponent(generationFileName)
         let temporaryGenerationURL = generationsURL
@@ -214,6 +234,7 @@ public final class BackupService {
             try encoder.encode(syncManifest).write(to: temporaryGenerationURL, options: .atomic)
             try fileManager.moveItem(at: temporaryGenerationURL, to: generationURL)
             try pruneSyncGenerations(in: generationsURL, blobsURL: blobsURL)
+            return (generationURL, holds)
         } catch {
             if fileManager.fileExists(atPath: temporaryGenerationURL.path) {
                 try? fileManager.removeItem(at: temporaryGenerationURL)
@@ -268,7 +289,8 @@ public final class BackupService {
 
         var referencedHashes: Set<String> = []
         for generationURL in retainedGenerationURLs {
-            guard let data = try? Data(contentsOf: generationURL),
+            guard SyncFileReadiness.isMaterialized(generationURL),
+                  let data = try? Data(contentsOf: generationURL),
                   let manifest = try? decoder.decode(BackupManifest.self, from: data)
             else {
                 // A local iCloud placeholder must never make blob cleanup destructive.
@@ -309,137 +331,6 @@ public final class BackupService {
         if destination == source || destination.hasPrefix(source + "/") {
             throw BackupServiceError.destinationInsideSource(source: source, destination: destination)
         }
-    }
-
-    private func publishBackupContents(to destinationURL: URL, from stagingURL: URL) throws {
-        let temporaryDestinationURL = destinationURL
-            .deletingLastPathComponent()
-            .appendingPathComponent(".\(destinationURL.lastPathComponent)-publish-\(UUID().uuidString)", isDirectory: true)
-
-        do {
-            try fileManager.createDirectory(
-                at: destinationURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try fileManager.createDirectory(at: temporaryDestinationURL, withIntermediateDirectories: true)
-            try copyContents(from: stagingURL, to: temporaryDestinationURL)
-            if fileManager.fileExists(atPath: destinationURL.path) {
-                try fileManager.removeItem(at: destinationURL)
-            }
-            try fileManager.moveItem(at: temporaryDestinationURL, to: destinationURL)
-        } catch {
-            if fileManager.fileExists(atPath: temporaryDestinationURL.path) {
-                try? fileManager.removeItem(at: temporaryDestinationURL)
-            }
-            throw BackupServiceError.unableToPublishBackup(error.localizedDescription)
-        }
-    }
-
-    private func publishDailySnapshot(in snapshotsURL: URL, from stagingURL: URL, now: Date) throws {
-        let snapshotURL = snapshotsURL.appendingPathComponent(snapshotFolderName(for: now), isDirectory: true)
-        try publishBackupContents(to: snapshotURL, from: stagingURL)
-    }
-
-    private func pruneDailySnapshots(in snapshotsURL: URL, keeping retentionCount: Int) throws {
-        guard fileManager.fileExists(atPath: snapshotsURL.path) else {
-            return
-        }
-
-        let snapshots = try fileManager.contentsOfDirectory(
-            at: snapshotsURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: []
-        )
-        .filter { snapshotDate(from: $0.lastPathComponent) != nil }
-        .sorted { first, second in
-            snapshotDate(from: first.lastPathComponent)! > snapshotDate(from: second.lastPathComponent)!
-        }
-
-        for snapshot in snapshots.dropFirst(retentionCount) {
-            try fileManager.removeItem(at: snapshot)
-        }
-    }
-
-    private func removeContents(of directoryURL: URL) throws {
-        let contents = try fileManager.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil,
-            options: []
-        )
-
-        for url in contents {
-            try fileManager.removeItem(at: url)
-        }
-    }
-
-    private func copyContents(from sourceDirectoryURL: URL, to destinationDirectoryURL: URL) throws {
-        let contents = try fileManager.contentsOfDirectory(
-            at: sourceDirectoryURL,
-            includingPropertiesForKeys: nil,
-            options: []
-        )
-
-        for sourceURL in contents {
-            let destinationURL = destinationDirectoryURL.appendingPathComponent(sourceURL.lastPathComponent)
-            try fileManager.copyItem(at: sourceURL, to: destinationURL)
-        }
-    }
-
-    private func removeManagedDuplicateFolders(in directoryURL: URL, baseNames: Set<String>) throws {
-        guard fileManager.fileExists(atPath: directoryURL.path) else {
-            return
-        }
-
-        let contents = try fileManager.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: []
-        )
-
-        for url in contents where baseNames.contains(numberedDuplicateBaseName(for: url) ?? "") {
-            try fileManager.removeItem(at: url)
-        }
-    }
-
-    private func removeDuplicateSnapshotFolders(in snapshotsURL: URL) throws {
-        guard fileManager.fileExists(atPath: snapshotsURL.path) else {
-            return
-        }
-
-        let snapshotNames = try fileManager.contentsOfDirectory(
-            at: snapshotsURL,
-            includingPropertiesForKeys: nil,
-            options: []
-        )
-        .map(\.lastPathComponent)
-        .filter { snapshotDate(from: $0) != nil }
-
-        try removeManagedDuplicateFolders(in: snapshotsURL, baseNames: Set(snapshotNames))
-    }
-
-    private func numberedDuplicateBaseName(for url: URL) -> String? {
-        let parts = url.lastPathComponent.split(separator: " ")
-        guard parts.count >= 2, parts.last?.allSatisfy(\.isNumber) == true else {
-            return nil
-        }
-
-        return parts.dropLast().joined(separator: " ")
-    }
-
-    private func managedTopLevelFolderNames(for items: [BackupItem], settings: BackupSettings) -> Set<String> {
-        Set(
-            items
-                .filter { settings.isEnabled($0) }
-                .compactMap { $0.destinationPath.split(separator: "/").first.map(String.init) }
-        )
-    }
-
-    private func snapshotFolderName(for date: Date) -> String {
-        Self.snapshotDateFormatter.string(from: date)
-    }
-
-    private func snapshotDate(from folderName: String) -> Date? {
-        Self.snapshotDateFormatter.date(from: folderName)
     }
 
     private func copyItem(from sourceURL: URL, to destinationURL: URL, item: BackupItem) throws -> CopyStats {
@@ -790,20 +681,13 @@ public final class BackupService {
     }
 
     private func sha256(for url: URL) throws -> String {
-        let digest = SHA256.hash(data: try Data(contentsOf: url))
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty { hash.update(data: data) }
+        let digest = hash.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
     }
-}
-
-private extension BackupService {
-    static let snapshotDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 }
 
 private extension URL {

@@ -35,12 +35,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
 enum KeepAction {
     case backUp, openFolder, chooseFolder, restore, reviewChanges, manageAutomations
-    case autoSync, repositoryDevFiles, secondaryMode, pullRepositories, updateCodex
+    case category(BackupItem, Bool, Bool), approve(GrowthReview)
+    case autoSync, secondaryMode, pullRepositories, updateCodex
     case launchAtLogin, checkForUpdates, backupLog, repositoryLog, codexUpdateLog, quit
 }
 
 @MainActor final class KeepPresentation: ObservableObject {
     @Published var settings = BackupSettings(destinationRootPath: "", enabledItemIDs: [])
+    @Published var categories: [BackupItem] = []
+    @Published var reviews: [GrowthReview] = []
+    @Published var cloudStatus = ""
     @Published var machines: [MachineOverview] = []
     @Published var section: SettingsSection? = .machines
     @Published var status = "Codex Keep is ready"

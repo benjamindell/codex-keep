@@ -7,6 +7,7 @@ public struct MachineOverview: Identifiable, Equatable, Sendable {
     public let isTrusted: Bool
     public let secondaryMachineMode: Bool?
     public let lastBackupAt: Date?
+    public var awaitingGeneration = false
 
     public init(name: String, isCurrent: Bool, isTrusted: Bool, secondaryMachineMode: Bool?, lastBackupAt: Date?) {
         self.name = name
@@ -45,13 +46,20 @@ public struct MachineOverviewService: Sendable {
             if $1 == currentMachineName { return false }
             return $0.localizedStandardCompare($1) == .orderedAscending
         }.map { name in
-            let manifest = newestLocalManifest(in: root.appendingPathComponent(name), machineName: name)
-            return MachineOverview(
+            let folder = root.appendingPathComponent(name)
+            let check = CheckIn.read(folder)
+            let manifest = newestLocalManifest(in: folder, machineName: name)
+            var machine = MachineOverview(
                 name: name, isCurrent: name == currentMachineName,
                 isTrusted: settings.trustedMachineNames.contains(name),
-                secondaryMachineMode: name == currentMachineName ? settings.secondaryMachineMode : manifest?.secondaryMachineMode,
-                lastBackupAt: manifest?.createdAt
+                secondaryMachineMode: name == currentMachineName ? settings.secondaryMachineMode : check?.secondary ?? manifest?.secondaryMachineMode,
+                lastBackupAt: check?.checked ?? manifest?.createdAt
             )
+            if let check {
+                let expected = SyncGenerationLayout.generationsURL(in: folder).appendingPathComponent(check.generation)
+                machine.awaitingGeneration = !SyncFileReadiness.isMaterialized(expected)
+            }
+            return machine
         }
     }
 

@@ -2,19 +2,15 @@
 
 Codex Keep is a tiny macOS menu bar app that backs up selected Codex local state to an iCloud-friendly folder.
 
-The first version is deliberately conservative:
+Keep uses iCloud Drive/Codex Keep when available. Use Settings > Backups & Restore to choose categories on each Mac. Archives and sync files have no app-level encryption. Anyone with access to this folder can read the contents, including credentials if enabled.
 
-- It uses an allowlist instead of mirroring all of `~/.codex`.
-- It backs up to `iCloud Drive/Codex Keep` when iCloud Drive is available.
-- It excludes obvious secrets, large sessions, logs, caches, and live databases.
-- It writes a `manifest.json` alongside the latest backup.
-- It keeps one daily snapshot for each of the last seven days.
-- Deploying a backup to the current Mac is intentional: Codex Keep shows a dry-run checklist and saves a safety snapshot before replacing selected local files.
-- Trusted-machine sync is opt-in: choose peer Macs first, review their changes, then enable automatic sync for non-conflicting file updates when you are ready.
+- Core checks run every 30 minutes by default. They cover skills, instructions, memories, automation definitions and state, config and any enabled development files.
+- Operational checks run daily. They cover `~/.codex/operational-data` (even without Markdown), other newly discovered Markdown folders and optional visualisations. Back Up Now checks both groups.
+- Each group gets a ZIP only when its contents change. Changes on the same day replace that day's ZIP. Each group retains its seven most recent days with changes.
 
 ## Menu bar and settings
 
-The menu bar panel lists this Mac and the machines found in your backup folder, including trusted machines whose backups are unavailable locally. Cards show each Mac's role, trust status, and last published backup time. Click Settings or a machine card to open the grouped settings window.
+The menu bar panel lists this Mac and the machines found in your backup folder, including trusted machines whose backups are unavailable locally. Cards distinguish the local check from iCloud upload status and the last peer check-in received here. A recent local check alone cannot confirm delivery to another Mac. Click Settings or a machine card to open the grouped settings window.
 
 Settings groups the controls into Machines & Sync, Backups & Restore, Automations, Secondary Mac, and General. Primary means Secondary Machine Mode is off; it does not designate a sync leader. Older peer backups show Role unavailable until that Mac runs the updated app and publishes its role.
 
@@ -26,6 +22,7 @@ Settings groups the controls into Machines & Sync, Backups & Restore, Automation
 - `~/.codex/rules` to `Codex/rules`
 - `~/.codex/skills` to `Codex/skills`, excluding bundled/system skills
 - Optional `~/.codex/visualizations` to `Codex/visualizations`; generated visualizations are off by default
+- Optional AWS credentials from `~/.aws/credentials`
 - Optional local repo dev files to `Git Repos/<repo identity>`, currently root `.env` and `.env.*` files, `fabfile_local.py`, `local_settings.py`, and `.vscode`
 - Markdown-backed top-level `~/.codex` folders to `Codex/<folder>`, excluding known cache, session, log, plugin, database, and worktree folders
 - `~/.agents/skills` to `Agents/skills`
@@ -34,9 +31,9 @@ Generated dependency, build, virtual-environment, and tool-cache folders such as
 
 ## Deploying to another Mac
 
-Use `Settings > Backups & Restore > Review Backup…` to seed or update a Mac from a Codex Keep backup. You can choose a machine folder, a `latest` folder, or a dated snapshot.
+Use `Settings > Backups & Restore > Review Backup…` to seed or update a Mac from a Codex Keep backup. Choose a dated Core or Operational ZIP under the machine’s Archives folder. To recover both groups, review each separately. Older expanded backups with a manifest are still readable.
 
-Codex Keep reviews the backup before writing anything:
+Codex Keep shows a checklist before it writes files. Repository restores list individual development files and preserve the rest of the checkout.
 
 - Automations are shown individually so mature daily jobs can move to an always-on Mac without pulling every automation away from your main machine.
 - Shared items like `AGENTS.md`, config, rules, and skills are shown as broader items.
@@ -49,17 +46,15 @@ Use `Settings > Machines & Sync` to choose which other Codex Keep machine folder
 
 - Non-conflicting peer creates and updates are selected by default.
 - Automatic trusted-machine sync applies only non-conflicting file creates and updates.
-- Each backup commits an immutable sync-generation manifest only after its content-addressed blobs exist. Readers use the newest readable generation, fall back to the previous complete generation while iCloud catches up, and retain legacy `latest` compatibility for older Codex Keep versions.
-- Content-addressed blobs let the receiving Mac request only the exact changed files instead of downloading the full backup payload. Seven generation manifests are retained, and unreferenced blobs are removed only when every retained manifest is locally readable.
-- Automatic trusted-machine sync recognizes unavailable and metadata-only iCloud content, requests its download, skips it without blocking the scheduled backup, and retries on the next run. Manual peer sync can still wait for iCloud hydration.
-- Legacy backups still publish `.codex-keep-payload.zip` next to `manifest.json` so upgraded readers can sync from machines that have not published a committed generation yet.
-- Automations are backed up but excluded from trusted-machine sync so scheduled jobs do not run on multiple Macs.
-- `~/.codex/config.toml` stays in backups for manual restore but is excluded from trusted-machine sync because it can contain machine-specific project paths and settings. Codex Keep does not sync the Electron app profile, auth files, databases, sessions, logs, or caches.
-- `Sync Local Repo Dev Files` is opt-in. When enabled, Codex Keep backs up supported local-only dev files from discovered Git repositories and syncs them only to trusted Macs that already have the same repository checkout.
+- Upgrade both Macs to 0.2.0 or later. Each publishes a small check-in on every successful run. A new sync manifest is written only when its contents or role change. Each file is stored by SHA-256 so unchanged files are reused.
+- The default shared categories are custom skills, agent skills, rules, global AGENTS.md, memories, memories_v2, prompts and instructions. New Markdown folders are backup-only until enabled on both Macs. Automations, operational data, config and visualisations cannot be synced.
+- AWS credentials and repository development files inherit the former combined opt-in. You can now configure each separately. A matching local checkout is required for repository sync.
+- Keep holds a skill or folder for review if over 100 files change, the changes exceed 25 MiB, or one changed file exceeds 10 MiB. Outgoing approval covers that version only. Incoming large changes need separate review. Other categories continue to sync.
+- Readers can use an earlier readable generation while iCloud delivers the latest one. Automatic sync requests unavailable files and retries on a later run. Keep retains seven manifests and prunes unused content only when it can read all retained manifests.
 - Conflicts are never overwritten automatically; reviewing a conflict saves the peer copy beside the local file with a `.conflict-<machine>-<timestamp>` suffix.
 - Peer deletions require review and create tombstones so the deletion can propagate deliberately.
 - A local tombstone prevents an older peer backup from automatically restoring the deleted file while that review is pending.
-- Every reviewed or automatic sync writes a safety snapshot under `Sync Safety` before local files are changed or deleted. Backups retain every safety snapshot from the last seven days and at least the newest 20, pruning expired history in bounded batches.
+- Before applying changes, Keep writes a safety snapshot under `Sync Safety` before local files are changed or deleted. Backups retain every safety snapshot from the last seven days and at least the newest 20, pruning expired history in bounded batches.
 
 ## Managing automations
 
@@ -67,7 +62,7 @@ Use `Settings > Automations > Manage…` to move local automations to another tr
 
 The target Mac installs pending incoming moves automatically before its next backup run, using only the automation IDs listed in the approved move manifest. `Manage Automations...` also shows pending incoming moves and can install them manually. If an installed automation replaces an existing local automation, Codex Keep saves an automation move safety snapshot on the target Mac first. Automations are still excluded from trusted-machine sync, so scheduled jobs do not duplicate across Macs.
 
-If a move needs recovery, use `Deploy Backup to This Mac...` on the destination Mac and choose the source Mac's dated `Automation Move Safety` folder. The review lists only the automations included in that move.
+For recovery, use Review Backup on the source Mac and choose the dated `Automation Move Safety` folder. To recover elsewhere, transfer that folder first. The review lists only the automations included in that move.
 
 Each backup run writes phase diagnostics to `~/Library/Logs/Codex Keep/last-run.log` so long-running saves can be traced to the exact step.
 
@@ -132,19 +127,13 @@ curl -fsSI https://codexkeep.app/downloads/Codex-Keep.zip
 ```text
 Codex Keep/
   <machine-name>/
-    latest/
-      Agents/
-      Codex/
-      manifest.json
-    Sync/
-      Generations/
-        20260821-130000-000-<uuid>.json
-      Blobs/
-        ab/
-          <sha256>
-    Snapshots/
-      2026-05-21/
-      2026-05-20/
+    Archives/
+      Core/yyyy-MM-dd.zip
+      Operational/yyyy-MM-dd.zip
+    Exchange/
+      CheckIn.json
+      Generations/<timestamp>-<uuid>.json
+      Blobs/<first two hex digits>/<sha256>
 ```
 
-`latest` is refreshed in place for backup browsing and compatibility. `Sync/Generations` contains immutable commit manifests, `Sync/Blobs` deduplicates peer-sync content by SHA-256, and `Snapshots` keeps the seven newest daily backups. Each run also removes expired safety snapshots, incomplete automation moves older than seven days, and managed staging or publish artifacts older than 24 hours.
+Each ZIP includes a manifest. With iCloud Drive, Keep stages files and stores receipts and safety snapshots under `~/Library/Application Support/Codex Keep/Local`. Legacy `latest`, `Snapshots` and `Sync` folders are left in place. Automatic sync reads only Exchange.

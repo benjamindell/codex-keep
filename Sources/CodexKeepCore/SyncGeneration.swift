@@ -5,12 +5,14 @@ enum SyncPathPolicy {
         !backupRelativePath.hasPrefix("Codex/automations/")
             && backupRelativePath != "Codex/automations"
             && backupRelativePath != "Codex/config.toml"
+            && !backupRelativePath.hasPrefix("Codex/operational-data/")
+            && !backupRelativePath.hasPrefix("Codex/visualizations/")
             && !BackupPathFilter.shouldExclude(relativePath: backupRelativePath)
     }
 }
 
 enum SyncGenerationLayout {
-    static let directoryName = "Sync"
+    static let directoryName = "Exchange"
     static let generationsDirectoryName = "Generations"
     static let blobsDirectoryName = "Blobs"
     static let retainedGenerationCount = 7
@@ -49,7 +51,20 @@ enum SyncGenerationLayout {
 }
 
 enum SyncFileReadiness {
-    static func isMaterialized(_ url: URL, fileManager: FileManager) -> Bool {
+    // Even starting a download can block inside File Provider. Never wait on that
+    // call during a backup, or ask it to fetch a whole directory of unrelated data.
+    private static let downloads = DispatchQueue(label: "app.codexkeep.downloads", qos: .utility)
+
+    static func request(_ url: URL) {
+        guard url.path.contains("/Library/Mobile Documents/"),
+              let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .ubiquitousItemDownloadingStatusKey]),
+              values.isDirectory != true, values.ubiquitousItemDownloadingStatus != .current else { return }
+        downloads.async {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        }
+    }
+
+    static func isMaterialized(_ url: URL, fileManager: FileManager = .default) -> Bool {
         guard fileManager.fileExists(atPath: url.path) else {
             return false
         }

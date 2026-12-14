@@ -64,7 +64,7 @@ struct KeepSettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             settingsGroup("THIS GROUP") {
                 ForEach(presentation.machines) { machine in
-                    MachineCard(machine: machine, backupIntervalMinutes: presentation.settings.backupIntervalMinutes,
+                    MachineCard(machine: machine, cloudStatus: presentation.cloudStatus, backupIntervalMinutes: presentation.settings.backupIntervalMinutes,
                                 trust: machine.isCurrent ? nil : Binding(
                                     get: { presentation.settings.trustedMachineNames.contains(machine.name) },
                                     set: { trusted in
@@ -75,7 +75,7 @@ struct KeepSettingsView: View {
                                 ), remove: { setMachineRemoved(machine.name, true) },
                                 canChangeSettings: presentation.canChangeSettings)
                 }
-                Text("Machines appear when they publish a backup to the same folder. Times show their last published backup, not a live connection. Roles appear after each Mac runs the updated app.")
+                Text("Peer times show the latest check-in received on this Mac. Update both Macs to use category sync.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !presentation.settings.removedMachineNames.isEmpty {
@@ -94,6 +94,15 @@ struct KeepSettingsView: View {
                     }.padding(.top, 8)
                 }.font(.system(size: 12))
             }
+            if !presentation.reviews.isEmpty {
+                settingsGroup("LARGE OUTGOING CHANGES") {
+                    Text("These files are backed up. Review the folder before sharing this version with your other Macs.").font(.caption)
+                    ForEach(presentation.reviews) { review in
+                        actionRow(review.id, detail: review.summary, button: "Review…", action: .approve(review))
+                            .disabled(!presentation.canChangeSettings)
+                    }
+                }
+            }
             settingsGroup("SYNC") {
                 settingsToggle("Automatically sync trusted Macs",
                                detail: "Apply non-conflicting file creates and updates. Deletions and conflicts always need review.",
@@ -102,9 +111,7 @@ struct KeepSettingsView: View {
                 if presentation.settings.trustedMachineNames.isEmpty {
                     Text("Trust another Mac above to enable automatic sync.").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                settingsToggle("Sync local development files",
-                               detail: "Include selected repository .env and local settings files, .vscode settings, and AWS credentials. Repository files sync only to matching checkouts.",
-                               value: presentation.settings.syncRepositoryDevFiles, action: .repositoryDevFiles)
+                Text("Choose what to sync in Backups & Restore.").font(.caption).foregroundStyle(.secondary)
                 actionRow("Review peer changes", detail: "Choose incoming changes before applying them to this Mac.", button: "Review…", action: .reviewChanges)
                     .disabled(!presentation.canChangeSettings)
             }
@@ -114,6 +121,7 @@ struct KeepSettingsView: View {
     private var backups: some View {
         VStack(alignment: .leading, spacing: 20) {
             settingsGroup("BACKUP FOLDER") {
+                Text(presentation.cloudStatus).font(.caption).foregroundStyle(.secondary)
                 Text(presentation.settings.destinationRootPath).font(.system(size: 12))
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 HStack {
@@ -122,17 +130,41 @@ struct KeepSettingsView: View {
                 }
             }
             settingsGroup("BACKUP & RESTORE") {
-                actionRow("Back up this Mac", detail: "Runs every \(presentation.settings.backupIntervalMinutes) minutes. Keeps the seven newest daily snapshots.",
+                actionRow("Back up this Mac", detail: "Runs every \(presentation.settings.backupIntervalMinutes) minutes. Operational data runs daily. Keep saves up to seven changed days per archive.",
                           button: presentation.isBackingUp ? "Saving…" : "Back Up Now", action: .backUp)
                     .disabled(!presentation.canChangeSettings)
                 actionRow("Restore to this Mac", detail: "Review a backup and select what to restore. A safety snapshot is saved before replacing local files.",
                           button: "Review Backup…", action: .restore).disabled(!presentation.canChangeSettings)
             }
             settingsGroup("WHAT’S INCLUDED") {
-                Text("Codex instructions, rules, skills, configuration, and automations, plus your Markdown-backed Codex folders and shared agent skills.")
-                    .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-                Text("Auth files, sessions, databases, caches, and logs are excluded. Codex configuration is backed up for restore; it stays local during trusted-machine sync.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 12) {
+                    GridRow {
+                        Text("Category")
+                        Text("Back up")
+                        Text("Sync")
+                    }.font(.system(size: 12, weight: .semibold))
+                    ForEach(presentation.categories) { item in
+                        let backup = presentation.settings.isEnabled(item)
+                        let sync = presentation.settings.syncs(item)
+                        GridRow {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.categoryName)
+                                if backup {
+                                    Text(presentation.settings.isDaily(item) ? "Daily archive" : "Core archive")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            Toggle("Back up \(item.categoryName)", isOn: Binding(
+                                get: { backup }, set: { perform(.category(item, $0, sync && $0)) }
+                            )).labelsHidden()
+                            Toggle("Sync \(item.categoryName)", isOn: Binding(
+                                get: { sync }, set: { perform(.category(item, backup, $0)) }
+                            )).labelsHidden().disabled(!item.allowsSync || !backup)
+                        }
+                    }
+                }.toggleStyle(.checkbox).font(.system(size: 12)).disabled(!presentation.canChangeSettings)
+                Text("New folders with Markdown files start as daily backups only. Automations, operational data, visualisations and config stay out of sync. ZIPs have no password. Local repository files may include .env secrets.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

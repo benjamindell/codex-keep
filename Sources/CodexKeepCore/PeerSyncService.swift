@@ -88,12 +88,14 @@ public struct PeerSyncPlanItem: Equatable, Identifiable, Sendable {
     public var byteCount: UInt64
     public var deletedAt: Date?
 
+    public var heldForReview = false
+
     public var isAutomatic: Bool {
-        status == .incomingNew || status == .incomingChanged
+        !heldForReview && (status == .incomingNew || status == .incomingChanged)
     }
 
     public var needsReview: Bool {
-        status == .conflict || status == .peerDeletedReviewRequired
+        heldForReview || status == .conflict || status == .peerDeletedReviewRequired
     }
 }
 
@@ -112,16 +114,19 @@ public final class PeerSyncService {
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
     private let diagnosticLog: (String) -> Void
+    private let allowLegacy: Bool
     private let manifestWaitDuration: TimeInterval
     private let peerDownloadWaitDuration: TimeInterval
 
     public init(
         fileManager: FileManager = .default,
+        allowLegacy: Bool = true,
         manifestWaitDuration: TimeInterval = 10,
         peerDownloadWaitDuration: TimeInterval = 120,
         diagnosticLog: @escaping (String) -> Void = { _ in }
     ) {
         self.fileManager = fileManager
+        self.allowLegacy = allowLegacy
         self.manifestWaitDuration = manifestWaitDuration
         self.peerDownloadWaitDuration = peerDownloadWaitDuration
         self.diagnosticLog = diagnosticLog
@@ -165,21 +170,18 @@ public final class PeerSyncService {
         now: Date = Date()
     ) -> BackupSettings {
         let restoreItems = items ?? DefaultBackupItems.items(homeDirectory: homeDirectory, fileManager: fileManager)
-        let enabledDestinationPaths = Set(
-            restoreItems
-                .filter { settings.isEnabled($0) }
-                .map(\.destinationPath)
-        )
+        let selection = SyncSelection(settings: settings, items: restoreItems)
+        let failed = Set(localManifest.items.filter { $0.status == .failed }.map(\.id))
         let localFiles = Dictionary(uniqueKeysWithValues: localManifest.files.map { ($0.backupRelativePath, $0) })
         var updated = settings
 
-        for file in localManifest.files where isSyncableBackupPath(file.backupRelativePath) {
+        for file in localManifest.files where selection.contains(file.backupRelativePath) {
             updated.syncTombstones.removeValue(forKey: file.backupRelativePath)
         }
 
         for (backupRelativePath, state) in settings.syncStates where state.sha256 != nil {
-            guard isSyncableBackupPath(backupRelativePath),
-                  isManaged(backupRelativePath: backupRelativePath, by: enabledDestinationPaths),
+            guard selection.contains(backupRelativePath),
+                  !selection.items.contains(where: { failed.contains($0.id) && (backupRelativePath == $0.destinationPath || backupRelativePath.hasPrefix($0.destinationPath + "/")) }),
                   localFiles[backupRelativePath] == nil
             else {
                 continue
@@ -210,7 +212,8 @@ public final class PeerSyncService {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
         let restoreItems = items ?? DefaultBackupItems.items(homeDirectory: homeDirectory, fileManager: fileManager)
-        let enabledItems = restoreItems.filter { settings.isEnabled($0) }
+        let selection = SyncSelection(settings: settings, items: restoreItems)
+        let enabledItems = selection.items
         let localFiles = Dictionary(uniqueKeysWithValues: localManifest.files.map { ($0.backupRelativePath, $0) })
 
         return try peerNames.compactMap { peerName in
@@ -228,7 +231,10 @@ public final class PeerSyncService {
                 return nil
             }
             let manifest = source.manifest
-            let syncablePeerFiles = manifest.files.filter { isSyncableBackupPath($0.backupRelativePath) }
+            guard manifest.machineName == peerName else { return nil }
+            let syncablePeerFiles = manifest.files.filter { selection.contains($0.backupRelativePath) }
+            let holds = GrowthReview.holds(syncablePeerFiles, previous: localManifest.files, approvals: [:])
+            let heldGroups = Set(holds.map(\.id))
             let peerFiles = Dictionary(uniqueKeysWithValues: syncablePeerFiles.map { ($0.backupRelativePath, $0) })
             let peerTombstones = Dictionary(uniqueKeysWithValues: manifest.tombstones.map { ($0.backupRelativePath, $0) })
             var planItems: [PeerSyncPlanItem] = []
@@ -268,7 +274,7 @@ public final class PeerSyncService {
             }
 
             for tombstone in peerTombstones.values where peerFiles[tombstone.backupRelativePath] == nil {
-                guard isSyncableBackupPath(tombstone.backupRelativePath) else {
+                guard selection.contains(tombstone.backupRelativePath) else {
                     continue
                 }
 
@@ -306,6 +312,10 @@ public final class PeerSyncService {
                 ))
             }
 
+            for index in planItems.indices where planItems[index].isAutomatic &&
+                heldGroups.contains(GrowthReview.group(planItems[index].backupRelativePath)) {
+                planItems[index].heldForReview = true
+            }
             return PeerSyncPlan(
                 peerName: peerName,
                 sourceURL: source.sourceURL,
@@ -313,7 +323,7 @@ public final class PeerSyncService {
                 generationID: source.generationID,
                 manifest: manifest,
                 items: planItems.sorted(by: sortPlanItems),
-                warnings: manifest.warnings
+                warnings: manifest.warnings + holds.map { "Large change requires review. " + $0.summary }
             )
         }
     }
@@ -331,6 +341,8 @@ public final class PeerSyncService {
                     continue
                 }
 
+                if updated.syncStates[item.backupRelativePath]?.sha256 == sha256 &&
+                    updated.syncTombstones[item.backupRelativePath] == nil { continue }
                 updated.syncStates[item.backupRelativePath] = SyncFileState(
                     sha256: sha256,
                     updatedAt: now,
@@ -349,23 +361,11 @@ public final class PeerSyncService {
         settings: BackupSettings,
         now: Date = Date()
     ) throws -> PeerSyncApplyResult {
-        let selectedItemsByPlan = plans.map { plan in
+        let selected = plans.map { plan in
             (plan, plan.items.filter { selectedItemIDs.contains($0.id) })
         }
-        let selectedItems = selectedItemsByPlan.flatMap(\.1)
-        guard !selectedItems.isEmpty else {
+        guard selected.contains(where: { !$0.1.isEmpty }) else {
             throw PeerSyncServiceError.noSelectedItems
-        }
-
-        let safetySnapshotURL: URL
-        do {
-            safetySnapshotURL = try createSafetySnapshot(
-                for: selectedItems,
-                settings: settings,
-                now: now
-            )
-        } catch {
-            throw PeerSyncServiceError.unableToCreateSafetySnapshot(error.localizedDescription)
         }
 
         var updatedSettings = settings
@@ -382,21 +382,36 @@ public final class PeerSyncService {
             }
         }
 
+        var prepared: [String: URL] = [:]
+        let selectedItemsByPlan = try selected.map { plan, items in
+            let ready = try items.filter { item in
+                guard item.peerSHA256 != nil && (item.isAutomatic || item.heldForReview || item.status == .conflict) else { return true }
+                guard let source = try preparedPeerSourceFile(plan: plan, backupRelativePath: item.backupRelativePath,
+                    extractedPayloads: &extractedPayloads, waitUntil: peerDownloadDeadline) else {
+                    skippedItemCount += 1
+                    skippedBackupRelativePaths.append(item.backupRelativePath)
+                    return false
+                }
+                try verifyReplacement(targetURL: source, expectedSHA256: item.peerSHA256, backupRelativePath: item.backupRelativePath)
+                prepared[item.id] = source
+                return true
+            }
+            return (plan, ready)
+        }
+        let readyItems = selectedItemsByPlan.flatMap(\.1)
+        let safetySnapshotURL: URL
+        do {
+            safetySnapshotURL = readyItems.isEmpty ? settings.workRoot :
+                try createSafetySnapshot(for: readyItems, settings: settings, now: now)
+        } catch {
+            throw PeerSyncServiceError.unableToCreateSafetySnapshot(error.localizedDescription)
+        }
         do {
             for (plan, items) in selectedItemsByPlan {
                 for item in items {
                     switch item.status {
                     case .incomingNew, .incomingChanged:
-                        guard let sourceURL = try preparedPeerSourceFile(
-                            plan: plan,
-                            backupRelativePath: item.backupRelativePath,
-                            extractedPayloads: &extractedPayloads,
-                            waitUntil: peerDownloadDeadline
-                        ) else {
-                            skippedItemCount += 1
-                            skippedBackupRelativePaths.append(item.backupRelativePath)
-                            continue
-                        }
+                        guard let sourceURL = prepared[item.id] else { continue }
 
                         try replaceFile(from: sourceURL, to: URL(fileURLWithPath: item.targetPath))
                         try verifyReplacement(
@@ -412,16 +427,7 @@ public final class PeerSyncService {
                         updatedSettings.syncTombstones.removeValue(forKey: item.backupRelativePath)
                         appliedItemCount += 1
                     case .conflict where item.peerSHA256 != nil:
-                        guard let sourceURL = try preparedPeerSourceFile(
-                            plan: plan,
-                            backupRelativePath: item.backupRelativePath,
-                            extractedPayloads: &extractedPayloads,
-                            waitUntil: peerDownloadDeadline
-                        ) else {
-                            skippedItemCount += 1
-                            skippedBackupRelativePaths.append(item.backupRelativePath)
-                            continue
-                        }
+                        guard let sourceURL = prepared[item.id] else { continue }
 
                         try copyConflictFile(
                             from: sourceURL,
@@ -480,6 +486,9 @@ public final class PeerSyncService {
             return generationSource
         }
 
+        if !allowLegacy || fileManager.fileExists(atPath: SyncGenerationLayout.rootURL(in: machineURL).path) {
+            throw PeerSyncServiceError.missingPeerManifest(machineURL.path)
+        }
         let legacyLatestURL = machineURL.appendingPathComponent("latest", isDirectory: true)
         let manifest = try readManifest(at: legacyLatestURL)
         diagnosticLog("Using trusted peer \(peerName)'s legacy latest backup while committed sync generations are unavailable")
@@ -494,7 +503,6 @@ public final class PeerSyncService {
     private func newestReadableGeneration(at machineURL: URL, peerName: String) -> PeerManifestSource? {
         let generationsURL = SyncGenerationLayout.generationsURL(in: machineURL)
         let blobsURL = SyncGenerationLayout.blobsURL(in: machineURL)
-        try? fileManager.startDownloadingUbiquitousItem(at: generationsURL)
 
         guard let generationURLs = try? fileManager.contentsOfDirectory(
             at: generationsURL,
@@ -510,7 +518,7 @@ public final class PeerSyncService {
 
         let newestGenerationURL = generationURLs[0]
         for (index, generationURL) in generationURLs.enumerated() {
-            try? fileManager.startDownloadingUbiquitousItem(at: generationURL)
+            SyncFileReadiness.request(generationURL)
             guard let data = readDataIfMaterialized(at: generationURL),
                   let manifest = try? decodeManifest(data: data, manifestURL: generationURL)
             else {
@@ -532,8 +540,7 @@ public final class PeerSyncService {
 
         let deadline = Date().addingTimeInterval(manifestWaitDuration)
         while Date() < deadline {
-            try? fileManager.startDownloadingUbiquitousItem(at: generationsURL)
-            try? fileManager.startDownloadingUbiquitousItem(at: newestGenerationURL)
+            SyncFileReadiness.request(newestGenerationURL)
             if let data = readDataIfMaterialized(at: newestGenerationURL),
                let manifest = try? decodeManifest(data: data, manifestURL: newestGenerationURL) {
                 return PeerManifestSource(
@@ -553,9 +560,9 @@ public final class PeerSyncService {
     private func readManifest(at sourceURL: URL) throws -> BackupManifest {
         let manifestURL = sourceURL.appendingPathComponent("manifest.json")
         let payloadURL = sourceURL.appendingPathComponent(PayloadArchive.fileName)
-        try? fileManager.startDownloadingUbiquitousItem(at: sourceURL)
-        try? fileManager.startDownloadingUbiquitousItem(at: manifestURL)
-        try? fileManager.startDownloadingUbiquitousItem(at: payloadURL)
+        SyncFileReadiness.request(sourceURL)
+        SyncFileReadiness.request(manifestURL)
+        SyncFileReadiness.request(payloadURL)
 
         let deadline = Date().addingTimeInterval(
             isLikelyICloudURL(manifestURL) ? manifestWaitDuration : 0
@@ -573,9 +580,9 @@ public final class PeerSyncService {
             guard Date() < deadline else {
                 break
             }
-            try? fileManager.startDownloadingUbiquitousItem(at: sourceURL)
-            try? fileManager.startDownloadingUbiquitousItem(at: manifestURL)
-            try? fileManager.startDownloadingUbiquitousItem(at: payloadURL)
+            SyncFileReadiness.request(sourceURL)
+            SyncFileReadiness.request(manifestURL)
+            SyncFileReadiness.request(payloadURL)
             Thread.sleep(forTimeInterval: 0.25)
         } while true
 
@@ -634,11 +641,12 @@ public final class PeerSyncService {
         let generationsURL = SyncGenerationLayout.generationsURL(in: machineURL)
         let manifestURL = latestURL.appendingPathComponent("manifest.json")
 
-        try? fileManager.startDownloadingUbiquitousItem(at: machineURL)
-        try? fileManager.startDownloadingUbiquitousItem(at: latestURL)
-        try? fileManager.startDownloadingUbiquitousItem(at: manifestURL)
+        SyncFileReadiness.request(machineURL)
+        SyncFileReadiness.request(latestURL)
+        SyncFileReadiness.request(manifestURL)
 
-        return fileManager.fileExists(atPath: manifestURL.path)
+        return fileManager.fileExists(atPath: SyncGenerationLayout.generationsURL(in: machineURL).path)
+            || fileManager.fileExists(atPath: manifestURL.path)
             || fileManager.fileExists(atPath: latestURL.path)
             || fileManager.fileExists(atPath: snapshotsURL.path)
             || fileManager.fileExists(atPath: generationsURL.path)
@@ -685,10 +693,6 @@ public final class PeerSyncService {
         syncedState?.sha256 != nil
     }
 
-    private func isSyncableBackupPath(_ backupRelativePath: String) -> Bool {
-        SyncPathPolicy.isSyncable(backupRelativePath)
-    }
-
     private func targetURL(for backupRelativePath: String, items: [BackupItem]) -> URL? {
         for item in items {
             if backupRelativePath == item.destinationPath {
@@ -713,20 +717,12 @@ public final class PeerSyncService {
         return "\(file.itemDisplayName): \(file.relativePath)"
     }
 
-    private func isManaged(backupRelativePath: String, by destinationPaths: Set<String>) -> Bool {
-        destinationPaths.contains { destinationPath in
-            backupRelativePath == destinationPath || backupRelativePath.hasPrefix(destinationPath + "/")
-        }
-    }
-
     private func createSafetySnapshot(
         for items: [PeerSyncPlanItem],
         settings: BackupSettings,
         now: Date
     ) throws -> URL {
-        let machineRoot = URL(fileURLWithPath: settings.destinationRootPath)
-            .standardizedFileURL
-            .appendingPathComponent(Machine.currentName(), isDirectory: true)
+        let machineRoot = settings.workRoot
         let safetySnapshotURL = machineRoot
             .appendingPathComponent("Sync Safety", isDirectory: true)
             .appendingPathComponent(safetySnapshotFolderName(for: now), isDirectory: true)
@@ -814,7 +810,6 @@ public final class PeerSyncService {
             let blobURL = SyncGenerationLayout.blobURL(for: sha256, in: contentStoreURL)
             return preparePeerSourceFile(
                 at: blobURL,
-                downloadRootURL: contentStoreURL,
                 waitUntil: deadline,
                 waitForMissingFile: true
             ) ? blobURL : nil
@@ -824,7 +819,6 @@ public final class PeerSyncService {
         let sourceExists = fileManager.fileExists(atPath: sourceURL.path)
         if preparePeerSourceFile(
             at: sourceURL,
-            downloadRootURL: plan.sourceURL,
             waitUntil: sourceExists ? deadline : Date(),
             waitForMissingFile: false
         ) {
@@ -863,8 +857,8 @@ public final class PeerSyncService {
         let payloadURL = plan.sourceURL.appendingPathComponent(PayloadArchive.fileName)
         let shouldWait = isLikelyICloudURL(payloadURL)
         repeat {
-            try? fileManager.startDownloadingUbiquitousItem(at: plan.sourceURL)
-            try? fileManager.startDownloadingUbiquitousItem(at: payloadURL)
+            SyncFileReadiness.request(plan.sourceURL)
+            SyncFileReadiness.request(payloadURL)
 
             if fileManager.fileExists(atPath: payloadURL.path),
                isReadyForImmediateRead(payloadURL) {
@@ -895,15 +889,10 @@ public final class PeerSyncService {
 
     private func preparePeerSourceFile(
         at sourceURL: URL,
-        downloadRootURL: URL? = nil,
         waitUntil deadline: Date,
         waitForMissingFile: Bool
     ) -> Bool {
-        if let downloadRootURL {
-            try? fileManager.startDownloadingUbiquitousItem(at: downloadRootURL)
-        }
-        try? fileManager.startDownloadingUbiquitousItem(at: sourceURL.deletingLastPathComponent())
-        try? fileManager.startDownloadingUbiquitousItem(at: sourceURL)
+        SyncFileReadiness.request(sourceURL)
 
         repeat {
             var isDirectory: ObjCBool = false
@@ -921,11 +910,7 @@ public final class PeerSyncService {
                 return false
             }
 
-            if let downloadRootURL {
-                try? fileManager.startDownloadingUbiquitousItem(at: downloadRootURL)
-            }
-            try? fileManager.startDownloadingUbiquitousItem(at: sourceURL.deletingLastPathComponent())
-            try? fileManager.startDownloadingUbiquitousItem(at: sourceURL)
+            SyncFileReadiness.request(sourceURL)
             Thread.sleep(forTimeInterval: 0.2)
         } while true
     }

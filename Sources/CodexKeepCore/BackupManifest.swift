@@ -79,6 +79,10 @@ public struct BackupManifestItem: Codable, Equatable, Sendable {
 public struct BackupResult: Equatable, Sendable {
     public var manifest: BackupManifest
     public var latestURL: URL
+    public var dailyURL: URL?
+    public var growthReviews: [GrowthReview] = []
+    public var generationURL: URL?
+    public var pendingReviewCount = 0
 
     public var copiedItemCount: Int {
         manifest.items.filter { $0.status == .copied }.count

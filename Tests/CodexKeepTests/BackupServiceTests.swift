@@ -119,17 +119,19 @@ import Testing
         now: Date(timeIntervalSince1970: 1)
     )
 
-    #expect(fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.env").path))
-    #expect(fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "AWS/credentials").path))
-    #expect(fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.env.local").path))
-    #expect(fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/fabfile_local.py").path))
-    #expect(fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/local_settings.py").path))
-    #expect(fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/app/configs/common/local_settings.py").path))
-    #expect(fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.vscode/settings.json").path))
-    #expect(!fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.env.example").path))
-    #expect(!fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.build/.env").path))
-    #expect(!fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.build/local_settings.py").path))
-    #expect(!fileManager.fileExists(atPath: enabledResult.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.vscode/settings.json.tmp").path))
+    let dev = root.appendingPathComponent("Dev")
+    try PayloadArchive.extract(archiveURL: enabledResult.latestURL, to: dev)
+    #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.env").path))
+    #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "AWS/credentials").path))
+    #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.env.local").path))
+    #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/fabfile_local.py").path))
+    #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/local_settings.py").path))
+    #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/app/configs/common/local_settings.py").path))
+    #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.vscode/settings.json").path))
+    #expect(!fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.env.example").path))
+    #expect(!fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.build/.env").path))
+    #expect(!fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.build/local_settings.py").path))
+    #expect(!fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.vscode/settings.json.tmp").path))
     #expect(enabledResult.manifest.files.contains { $0.backupRelativePath == "Git Repos/github.com/example/example-app/.env" })
     #expect(enabledResult.manifest.files.contains { $0.backupRelativePath == "AWS/credentials" })
     #expect(enabledResult.manifest.files.contains { $0.backupRelativePath == "Git Repos/github.com/example/example-app/.env.local" })
@@ -173,7 +175,9 @@ import Testing
 
     #expect(result.manifest.files.contains { $0.backupRelativePath == "Git Repos/github.com/example/example-app/.env" })
     #expect(!result.manifest.files.contains { $0.backupRelativePath == "Git Repos/github.com/example/example-app/.vscode/settings.json" })
-    #expect(!fileManager.fileExists(atPath: result.latestURL.appending(relativePath: "Git Repos/github.com/example/example-app/.vscode/settings.json").path))
+    let restored = root.appendingPathComponent("Restored")
+    try PayloadArchive.extract(archiveURL: result.latestURL, to: restored)
+    #expect(!fileManager.fileExists(atPath: restored.appending(relativePath: "Git Repos/github.com/example/example-app/.vscode/settings.json").path))
 }
 
 @Test func backupCopiesOnlyEnabledItemsAndRespectsExclusions() throws {
@@ -308,15 +312,18 @@ import Testing
         now: Date(timeIntervalSince1970: 0)
     )
 
-    let latest = result.latestURL
+    let latest = root.appendingPathComponent("Unpacked")
+    try PayloadArchive.extract(archiveURL: result.latestURL, to: latest)
+    let daily = root.appendingPathComponent("Daily")
+    try PayloadArchive.extract(archiveURL: #require(result.dailyURL), to: daily)
     let machineRoot = destination.appendingPathComponent(Machine.currentName(), isDirectory: true)
-    let snapshot = machineRoot.appending(relativePath: "Snapshots/1970-01-01")
+    #expect(!fileManager.fileExists(atPath: machineRoot.appendingPathComponent("latest").path))
 
     #expect(fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/automations/automation.toml").path))
     #expect(fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/config.toml").path))
     #expect(result.manifest.files.contains { $0.backupRelativePath == "Codex/config.toml" })
     #expect(!fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/automations/.run-jitter-salt").path))
-    #expect(fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/social-presence/social-log.md").path))
+    #expect(fileManager.fileExists(atPath: daily.appending(relativePath: "Codex/social-presence/social-log.md").path))
     #expect(fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/memories/memory_summary.md").path))
     #expect(!fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/memories/.git/index").path))
     #expect(fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/skills/custom-skill/SKILL.md").path))
@@ -331,10 +338,7 @@ import Testing
     #expect(fileManager.fileExists(atPath: latest.appending(relativePath: "Agents/skills/marketing-skill/SKILL.md").path))
     #expect(!fileManager.fileExists(atPath: latest.appending(relativePath: ".codex").path))
     #expect(fileManager.fileExists(atPath: latest.appendingPathComponent("manifest.json").path))
-    #expect(fileManager.fileExists(atPath: latest.appendingPathComponent(PayloadArchive.fileName).path))
-    #expect(fileManager.fileExists(atPath: snapshot.appending(relativePath: "Codex/automations/automation.toml").path))
-    #expect(fileManager.fileExists(atPath: snapshot.appending(relativePath: "Codex/config.toml").path))
-    #expect(fileManager.fileExists(atPath: snapshot.appendingPathComponent(PayloadArchive.fileName).path))
+    #expect(!fileManager.fileExists(atPath: latest.appendingPathComponent(PayloadArchive.fileName).path))
     #expect(!result.manifest.files.contains { $0.backupRelativePath.hasSuffix(".DS_Store") })
     #expect(!result.manifest.files.contains { $0.backupRelativePath.hasSuffix(".tmp") })
     #expect(!result.manifest.files.contains { $0.backupRelativePath.contains("/.git/") })
@@ -343,7 +347,7 @@ import Testing
 
     let extractedArchive = root.appendingPathComponent("Extracted", isDirectory: true)
     try PayloadArchive.extract(
-        archiveURL: latest.appendingPathComponent(PayloadArchive.fileName),
+        archiveURL: result.latestURL,
         to: extractedArchive
     )
     #expect(fileManager.fileExists(atPath: extractedArchive.appending(relativePath: "Codex/skills/custom-skill/SKILL.md").path))
@@ -411,7 +415,7 @@ import Testing
         try fileManager.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)
     }
 
-    #expect(generations.count == 2)
+    #expect(generations.count == 1)
     #expect(blobs.count == 1)
 }
 
@@ -465,13 +469,15 @@ import Testing
         now: Date(timeIntervalSince1970: 0)
     )
 
-    #expect(!fileManager.fileExists(atPath: result.latestURL.appending(relativePath: "Codex/skills/heysummit-intercom-article-audit/SKILL.md").path))
-    #expect(!fileManager.fileExists(atPath: result.latestURL.appending(relativePath: "Codex/skills/heysummit-intercom-article-audit/README.md").path))
+    let extracted = root.appendingPathComponent("Unpacked")
+    try PayloadArchive.extract(archiveURL: result.latestURL, to: extracted)
+    #expect(!fileManager.fileExists(atPath: extracted.appending(relativePath: "Codex/skills/heysummit-intercom-article-audit/SKILL.md").path))
+    #expect(!fileManager.fileExists(atPath: extracted.appending(relativePath: "Codex/skills/heysummit-intercom-article-audit/README.md").path))
     #expect(!result.manifest.files.contains {
         $0.backupRelativePath == "Codex/skills/heysummit-intercom-article-audit/SKILL.md"
     })
     #expect(fileManager.fileExists(
-        atPath: result.latestURL.appending(
+        atPath: extracted.appending(
             relativePath: "Codex/skills/heysummit-support-investigator/SKILL.md"
         ).path
     ))
@@ -480,7 +486,7 @@ import Testing
     })
     for skillName in additionalLocalSkillNames {
         #expect(fileManager.fileExists(
-            atPath: result.latestURL.appending(
+            atPath: extracted.appending(
                 relativePath: "Codex/skills/\(skillName)/SKILL.md"
             ).path
         ))
@@ -488,7 +494,7 @@ import Testing
 
     let extractedArchive = root.appendingPathComponent("Extracted", isDirectory: true)
     try PayloadArchive.extract(
-        archiveURL: result.latestURL.appendingPathComponent(PayloadArchive.fileName),
+        archiveURL: result.latestURL,
         to: extractedArchive
     )
     #expect(!fileManager.fileExists(
@@ -503,7 +509,7 @@ import Testing
     ))
 }
 
-@Test func backupRefreshesStableLatestFolderAndRemovesStaleFiles() throws {
+@Test func backupReplacesTodaysArchiveWithoutChangingLegacyFolders() throws {
     let fileManager = FileManager.default
     let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? fileManager.removeItem(at: root) }
@@ -530,17 +536,10 @@ import Testing
         now: Date(timeIntervalSince1970: 0)
     )
 
-    let latest = firstResult.latestURL
-    let staleFile = latest.appending(relativePath: "Codex/automations/stale.toml")
-    let duplicateCodex = latest.appendingPathComponent("Codex 2", isDirectory: true)
-    let duplicateLatest = destination
-        .appendingPathComponent(Machine.currentName(), isDirectory: true)
-        .appendingPathComponent("latest 2", isDirectory: true)
-
-    try "stale".write(to: staleFile, atomically: true, encoding: .utf8)
-    try fileManager.createDirectory(at: duplicateCodex, withIntermediateDirectories: true)
-    try fileManager.createDirectory(at: duplicateLatest, withIntermediateDirectories: true)
-
+    let legacy = destination.appendingPathComponent(Machine.currentName()).appendingPathComponent("latest")
+    try fileManager.createDirectory(at: legacy, withIntermediateDirectories: true)
+    let original = legacy.appendingPathComponent("manifest.json")
+    try Data("original".utf8).write(to: original)
     try "second".write(
         to: automations.appendingPathComponent("automation.toml"),
         atomically: true,
@@ -554,10 +553,10 @@ import Testing
     )
 
     #expect(secondResult.latestURL == firstResult.latestURL)
-    #expect(fileManager.fileExists(atPath: latest.appending(relativePath: "Codex/automations/automation.toml").path))
-    #expect(!fileManager.fileExists(atPath: staleFile.path))
-    #expect(!fileManager.fileExists(atPath: duplicateCodex.path))
-    #expect(!fileManager.fileExists(atPath: duplicateLatest.path))
+    let unpacked = root.appendingPathComponent("Unpacked")
+    try PayloadArchive.extract(archiveURL: secondResult.latestURL, to: unpacked)
+    #expect(try String(contentsOf: unpacked.appendingPathComponent("Codex/automations/automation.toml"), encoding: .utf8) == "second")
+    #expect(try Data(contentsOf: original) == Data("original".utf8))
 }
 
 @Test func backupKeepsSevenDailySnapshots() throws {
@@ -593,8 +592,8 @@ import Testing
 
     let snapshotsURL = destination
         .appendingPathComponent(Machine.currentName(), isDirectory: true)
-        .appendingPathComponent("Snapshots", isDirectory: true)
-    let snapshotNames = try fileManager.contentsOfDirectory(atPath: snapshotsURL.path).sorted()
+        .appendingPathComponent("Archives/Core", isDirectory: true)
+    let snapshotNames = try fileManager.contentsOfDirectory(atPath: snapshotsURL.path).map { String($0.dropLast(4)) }.sorted()
 
     #expect(snapshotNames == [
         "1970-01-02",
@@ -605,12 +604,12 @@ import Testing
         "1970-01-07",
         "1970-01-08"
     ])
-    #expect(fileManager.fileExists(atPath: snapshotsURL.appending(relativePath: "1970-01-08/Codex/automations/automation.toml").path))
+    #expect(fileManager.fileExists(atPath: snapshotsURL.appending(relativePath: "1970-01-08.zip").path))
     let machineRoot = destination.appendingPathComponent(Machine.currentName(), isDirectory: true)
     let generationNames = try fileManager.contentsOfDirectory(
         atPath: SyncGenerationLayout.generationsURL(in: machineRoot).path
     )
-    #expect(generationNames.count == SyncGenerationLayout.retainedGenerationCount)
+    #expect(generationNames.count == 1) // Automation changes are backup-only.
 }
 
 @Test func settingsStoreEnablesNewDefaultItemsForExistingSettings() throws {

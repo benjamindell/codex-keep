@@ -122,7 +122,7 @@ public enum DefaultBackupItems {
         )
     }
 
-    private static func discoveredMarkdownFolders(
+    static func discoveredMarkdownFolders(
         in codexHomeURL: URL,
         excluding explicitSourcePaths: Set<String>,
         fileManager: FileManager
@@ -169,7 +169,7 @@ public enum DefaultBackupItems {
                     && !explicitSourcePaths.contains(
                         directoryURL.standardizedFileURL.resolvingSymlinksInPath().path
                     )
-                    && containsMarkdownFile(in: directoryURL, fileManager: fileManager)
+                    && (folderName == "operational-data" || containsMarkdownFile(in: directoryURL, fileManager: fileManager))
             }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
             .map { directoryURL in

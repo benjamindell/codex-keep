@@ -9,6 +9,8 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     public var automaticallySyncTrustedMachines: Bool
     public var syncRepositoryDevFiles: Bool
     public var secondaryMachineMode: Bool
+    public var categoryChoices: [String: CategoryChoice] = [:]
+    public var approvedGrowth: [String: String] = [:]
     public var syncStates: [String: SyncFileState]
     public var syncTombstones: [String: SyncTombstone]
 
@@ -45,6 +47,7 @@ public struct BackupSettings: Codable, Equatable, Sendable {
         case automaticallySyncTrustedMachines
         case syncRepositoryDevFiles
         case secondaryMachineMode
+        case categoryChoices, approvedGrowth
         case syncStates
         case syncTombstones
     }
@@ -59,6 +62,8 @@ public struct BackupSettings: Codable, Equatable, Sendable {
         self.automaticallySyncTrustedMachines = try container.decodeIfPresent(Bool.self, forKey: .automaticallySyncTrustedMachines) ?? false
         self.syncRepositoryDevFiles = try container.decodeIfPresent(Bool.self, forKey: .syncRepositoryDevFiles) ?? false
         self.secondaryMachineMode = try container.decodeIfPresent(Bool.self, forKey: .secondaryMachineMode) ?? false
+        categoryChoices = try container.decodeIfPresent([String: CategoryChoice].self, forKey: .categoryChoices) ?? [:]
+        approvedGrowth = try container.decodeIfPresent([String: String].self, forKey: .approvedGrowth) ?? [:]
         self.syncStates = try container.decodeIfPresent([String: SyncFileState].self, forKey: .syncStates) ?? [:]
         self.syncTombstones = try container.decodeIfPresent([String: SyncTombstone].self, forKey: .syncTombstones) ?? [:]
     }
@@ -103,11 +108,12 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     }
 
     public func isEnabled(_ item: BackupItem) -> Bool {
+        if let choice = categoryChoices[item.categoryID] { return choice.backup }
         if item.syncsRepositoryDevFiles {
             return syncRepositoryDevFiles
         }
 
-        return enabledItemIDs.contains(item.id)
+        return enabledItemIDs.contains(item.id) || (item.id.hasPrefix("codex-markdown-") && item.defaultEnabled)
     }
 }
 

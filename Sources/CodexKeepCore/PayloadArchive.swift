@@ -45,11 +45,13 @@ enum PayloadArchive {
         let errorPipe = Pipe()
         process.standardError = errorPipe
 
+        let completed = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in completed.signal() }
         try process.run()
-        process.waitUntilExit()
+        let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        completed.wait()
 
         guard process.terminationStatus == 0 else {
-            let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
             let message = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw PayloadArchiveError.dittoFailed(
                 arguments: arguments,
