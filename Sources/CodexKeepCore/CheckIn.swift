@@ -50,7 +50,12 @@ public struct CheckIn: Codable, Sendable {
         targets += Set(manifest.files.map(\.sha256)).map { SyncGenerationLayout.blobURL(for: $0, in: blobs) }
         for target in targets {
             let url = URL(fileURLWithPath: target.path)
-            let status = try? url.resourceValues(forKeys: [.ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey])
+            // File Provider can omit an upload error unless the same request
+            // also asks for the item's iCloud and in-progress flags.
+            let status = try? url.resourceValues(forKeys: [
+                .isUbiquitousItemKey, .ubiquitousItemIsUploadingKey,
+                .ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey
+            ])
             if status?.ubiquitousItemIsUploaded != true {
                 pending += 1
                 if let error = status?.ubiquitousItemUploadingError { problem = error as NSError }
