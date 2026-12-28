@@ -17,6 +17,7 @@ public enum BackupServiceError: LocalizedError, Equatable {
 
 public final class BackupService {
     private let fileManager: FileManager
+    var probeForDestination: (URL) -> UploadProbe? = UploadProbe.forDestination
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
@@ -39,8 +40,10 @@ public final class BackupService {
             .appendingPathComponent(Machine.currentName(), isDirectory: true)
         let work = settings.workRoot
         try fileManager.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let uploads = probeForDestination(machineRoot)
+        if uploads != nil { try UploadRepair(machine: machineRoot, work: work).restoreIfNeeded() }
         let selection = SyncSelection(settings: settings, items: items)
-        let archives = ArchiveStore(machineRoot: machineRoot, work: work, now: now)
+        let archives = ArchiveStore(machineRoot: machineRoot, work: work, now: now, uploads: uploads)
         var warnings: [String] = []
         let existingCore = forceDaily ? nil : archives.checkedToday("Core", warnings: &warnings)
         if existingCore == nil {
@@ -243,6 +246,8 @@ public final class BackupService {
            previous.files.elementsEqual(syncableFiles, by: {
                $0.backupRelativePath == $1.backupRelativePath && $0.sha256 == $1.sha256
            }) {
+            // The previous publication may have deferred cleanup while uploading.
+            try pruneSyncGenerations(in: generationsURL, blobsURL: blobsURL)
             return (previousURL, holds)
         }
         let generationFileName = SyncGenerationLayout.generationFileName(now: now)
@@ -300,23 +305,28 @@ public final class BackupService {
         .filter { $0.pathExtension == "json" }
         .sorted { $0.lastPathComponent > $1.lastPathComponent }
 
-        let retainedGenerationURLs = Array(
-            generationURLs.prefix(SyncGenerationLayout.retainedGenerationCount)
-        )
-        for generationURL in generationURLs.dropFirst(SyncGenerationLayout.retainedGenerationCount) {
-            try fileManager.removeItem(at: generationURL)
-        }
-
+        let limit = SyncGenerationLayout.retainedGenerationCount
+        guard generationURLs.count > limit else { return }
+        let machine = generationsURL.deletingLastPathComponent().deletingLastPathComponent()
+        let uploads = probeForDestination(machine)
         var referencedHashes: Set<String> = []
-        for generationURL in retainedGenerationURLs {
-            guard SyncFileReadiness.isMaterialized(generationURL),
-                  let data = try? Data(contentsOf: generationURL),
-                  let manifest = try? decoder.decode(BackupManifest.self, from: data)
-            else {
-                // A local iCloud placeholder must never make blob cleanup destructive.
-                return
+        var allHashes: Set<String> = []
+        for (index, url) in generationURLs.enumerated() {
+            guard uploads == nil || uploads?.read(url).state == .confirmed,
+                  let manifest = SyncGenerationLayout.read(url, machine: machine) else { return }
+            let hashes = manifest.files.map(\.sha256)
+            if index < limit { referencedHashes.formUnion(hashes) }
+            allHashes.formUnion(hashes)
+        }
+        // A manifest on its own is not a usable restore point.
+        if let uploads {
+            for hash in allHashes {
+                let blob = SyncGenerationLayout.blobURL(for: hash, in: blobsURL)
+                guard uploads.read(blob).state == .confirmed else { return }
             }
-            referencedHashes.formUnion(manifest.files.map(\.sha256))
+        }
+        for url in generationURLs.dropFirst(limit) {
+            try fileManager.removeItem(at: url)
         }
 
         guard let shardURLs = try? fileManager.contentsOfDirectory(
@@ -336,6 +346,8 @@ public final class BackupService {
                 continue
             }
             for blobURL in blobURLs where !referencedHashes.contains(blobURL.lastPathComponent) {
+                guard blobURL.lastPathComponent.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+                      uploads == nil || uploads?.read(blobURL).state == .confirmed else { continue }
                 try fileManager.removeItem(at: blobURL)
             }
             if (try? fileManager.contentsOfDirectory(atPath: shardURL.path).isEmpty) == true {
@@ -681,7 +693,7 @@ public final class BackupService {
             backupRelativePath: backupRelativePath,
             sourcePath: sourceURL.standardizedFileURL.path,
             byteCount: UInt64(values.fileSize ?? 0),
-            sha256: try sha256(for: backupFileURL),
+            sha256: try Self.sha256(for: backupFileURL),
             modifiedAt: values.contentModificationDate
         )
     }
@@ -700,7 +712,7 @@ public final class BackupService {
             }
     }
 
-    private func sha256(for url: URL) throws -> String {
+    static func sha256(for url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hash = SHA256()

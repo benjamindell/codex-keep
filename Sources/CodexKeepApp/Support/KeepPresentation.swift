@@ -35,6 +35,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
 enum KeepAction {
     case backUp, openFolder, chooseFolder, restore, reviewChanges, manageAutomations
+    case retryUpload(OutstandingUpload)
     case category(BackupItem, Bool, Bool), approve(GrowthReview)
     case autoSync, secondaryMode, pullRepositories, updateCodex
     case launchAtLogin, checkForUpdates, backupLog, repositoryLog, codexUpdateLog, quit
@@ -44,6 +45,7 @@ enum KeepAction {
     @Published var settings = BackupSettings(destinationRootPath: "", enabledItemIDs: [])
     @Published var categories: [BackupItem] = []
     @Published var reviews: [GrowthReview] = []
+    @Published var uploads: [OutstandingUpload] = []
     @Published var cloudStatus = ""
     @Published var machines: [MachineOverview] = []
     @Published var section: SettingsSection? = .machines

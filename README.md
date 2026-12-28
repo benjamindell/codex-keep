@@ -7,6 +7,9 @@ Keep uses iCloud Drive/Codex Keep when available. Use Settings > Backups & Resto
 - Every five minutes, Keep checks shared categories for changes and publishes them through Exchange. While both Macs are awake, each checks on its own schedule. iCloud delivery can add time.
 - On the first check each local day, Keep also checks both ZIP archives. Core includes skills, instructions, memories, automations, config and enabled development files. Operational includes operational data, other backup-only Markdown folders and optional visualisations.
 - Back Up Now checks both archives immediately. A missing or size-mismatched archive triggers a fresh check. Changed content replaces that day's ZIP. Core and Operational each keep their five most recent days with changes. Days without changes do not count towards the limit.
+- In iCloud, Keep retains five confirmed ZIPs per category plus any awaiting confirmation. Back Up Now leaves an unconfirmed ZIP for today in place. Run it again once the upload completes to replace that day's archive.
+- The menu shows outstanding uploads and how long Keep has seen them. On macOS 26 or later, after 30 minutes of idle checks, Keep can briefly rename one fully local dated ZIP per check and verify its SHA-256 when restored. Shared files require a click on Retry. Each file version gets at most one attempt. Paused, conflicted, active and unverifiable files are left alone.
+- Retry history and interrupted moves are recorded locally. If both names exist after a crash, Keep stops and asks you to inspect the files before it writes another backup.
 
 ## Menu bar and settings
 
@@ -50,7 +53,7 @@ Use `Settings > Machines & Sync` to choose which other Codex Keep machine folder
 - The default shared categories are custom skills, agent skills, rules, global AGENTS.md, memories, memories_v2, prompts and instructions. New Markdown folders are backup-only until enabled on both Macs. Automations, operational data, config and visualisations cannot be synced.
 - AWS credentials and repository development files inherit the former combined opt-in. You can now configure each separately. A matching local checkout is required for repository sync.
 - Keep holds a skill or folder for review if over 100 files change, the changes exceed 25 MiB, or one changed file exceeds 10 MiB. Outgoing approval covers that version only. Incoming large changes need separate review. Other categories continue to sync.
-- Readers can use an earlier readable generation while iCloud delivers the latest one. Automatic sync requests unavailable files and retries on a later run. Keep retains seven manifests and prunes unused content only when it can read all retained manifests.
+- Readers can use an earlier readable generation while iCloud delivers the latest one. Automatic sync requests unavailable files and retries on a later run. Keep normally retains seven manifests. Cleanup waits until all generations are readable and iCloud confirms their manifests and referenced content.
 - Conflicts are never overwritten automatically; reviewing a conflict saves the peer copy beside the local file with a `.conflict-<machine>-<timestamp>` suffix.
 - Peer deletions require review and create tombstones so the deletion can propagate deliberately.
 - A local tombstone prevents an older peer backup from automatically restoring the deleted file while that review is pending.

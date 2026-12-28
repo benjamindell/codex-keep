@@ -6,6 +6,7 @@ struct ArchiveStore {
     let machineRoot: URL
     let work: URL
     let now: Date
+    var uploads: UploadProbe?
     private let manager = FileManager.default
 
     private struct Receipt: Codable {
@@ -43,9 +44,10 @@ struct ArchiveStore {
     func checkedToday(_ group: String, warnings: inout [String]) -> URL? {
         guard let (receipt, url) = existing(group), receipt.checked == day else { return nil }
         // Apply a new limit once on upgrade without rebuilding today's ZIP.
-        if receipt.retainedDays != Self.retainedDays {
+        if receipt.retainedDays != Self.retainedDays || uploads != nil {
             do {
                 try applyRetention(to: group, keeping: url)
+                guard receipt.retainedDays != Self.retainedDays else { return url }
                 var updated = receipt
                 updated.retainedDays = Self.retainedDays
                 try JSONEncoder().encode(updated).write(to: receiptURL(group), options: .atomic)
@@ -63,7 +65,10 @@ struct ArchiveStore {
                 return try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
             }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
-        for file in files.dropFirst(Self.retainedDays) where file.lastPathComponent != archive.lastPathComponent {
+        guard files.count > Self.retainedDays else { return }
+        // A pending day never displaces a confirmed recovery point.
+        let confirmed = files.filter { uploads?.read($0).state == .confirmed || uploads == nil }
+        for file in confirmed.dropFirst(Self.retainedDays) where file.lastPathComponent != archive.lastPathComponent {
             try manager.removeItem(at: file)
         }
     }
@@ -83,6 +88,9 @@ struct ArchiveStore {
         } else {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
             archive = directory.appendingPathComponent("\(day).zip")
+            if let uploads, manager.fileExists(atPath: archive.path), uploads.read(archive).state != .confirmed {
+                throw BackupServiceError.unableToPublishBackup("Waiting for iCloud to confirm today's existing \(group) ZIP. Try Back Up Now again after it uploads.")
+            }
             let temp = folder.deletingLastPathComponent().appendingPathComponent("\(group).zip")
             try PayloadArchive.create(contentsOf: folder, archiveURL: temp)
             // Finish the entire archive locally before replacing today's recovery point.
@@ -90,6 +98,9 @@ struct ArchiveStore {
             defer { try? manager.removeItem(at: transfer) }
             try manager.copyItem(at: temp, to: transfer)
             if manager.fileExists(atPath: archive.path) {
+                guard uploads == nil || uploads?.read(archive).state == .confirmed else {
+                    throw BackupServiceError.unableToPublishBackup("The existing ZIP is still awaiting iCloud confirmation.")
+                }
                 _ = try manager.replaceItemAt(archive, withItemAt: transfer)
             } else {
                 try manager.moveItem(at: transfer, to: archive)

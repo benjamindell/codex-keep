@@ -36,6 +36,18 @@ enum SyncGenerationLayout {
             .appendingPathComponent(sha256)
     }
 
+    static func read(_ url: URL, machine: URL) -> BackupManifest? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard SyncFileReadiness.isMaterialized(url), let data = try? Data(contentsOf: url),
+              let manifest = try? decoder.decode(BackupManifest.self, from: data),
+              manifest.appName == "Codex Keep", manifest.schemaVersion == 1,
+              manifest.machineName == machine.lastPathComponent,
+              manifest.files.allSatisfy({ $0.sha256.wholeMatch(of: /[0-9a-f]{64}/) != nil })
+        else { return nil }
+        return manifest
+    }
+
     static func generationFileName(now: Date, uuid: UUID = UUID()) -> String {
         "\(generationDateFormatter.string(from: now))-\(uuid.uuidString).json"
     }

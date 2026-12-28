@@ -232,15 +232,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overviewRequestID = requestID
         Task.detached {
             let machines = MachineOverviewService().machines(settings: settings)
-            let cloud = result.map(CheckIn.uploadStatus) ?? ("Checking backup status", false)
+            let cloud = result.flatMap { try? CheckIn.uploadStatus(settings: settings, result: $0) }
             let categories = Dictionary(grouping: DefaultBackupItems.items(), by: \.categoryID)
                 .values.compactMap(\.first).sorted { $0.categoryName.localizedStandardCompare($1.categoryName) == .orderedAscending }
             await MainActor.run {
                 guard self.overviewRequestID == requestID else { return }
                 self.presentation.categories = categories
-                self.presentation.cloudStatus = cloud.0
+                self.presentation.cloudStatus = cloud?.summary ?? (result == nil ? "Checking backup status" : "Cannot verify iCloud uploads")
+                self.presentation.uploads = cloud?.files ?? []
                 var issues = result?.manifest.warnings ?? []
-                if cloud.1 { issues.insert(cloud.0, at: 0) }
+                if cloud?.needsAttention == true || (result != nil && cloud == nil) {
+                    issues.insert(self.presentation.cloudStatus, at: 0)
+                }
                 let stale = machines.filter { !$0.isCurrent && $0.isTrusted &&
                     Date().timeIntervalSince($0.lastBackupAt ?? .distantPast) > 2 * BackupSettings.syncInterval }
                 if !stale.isEmpty { issues.append("Waiting for a recent check-in from " + stale.map(\.name).joined(separator: ", ")) }
@@ -272,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         switch action {
         case .backUp: backUpNow()
+        case .retryUpload(let file): runBackup(retry: file)
         case .openFolder: openBackupFolder()
         case .chooseFolder: chooseBackupFolder()
         case .restore: deployBackupToThisMac()
@@ -830,7 +834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func runBackup(forceDaily: Bool = false) {
+    private func runBackup(forceDaily: Bool = false, retry: OutstandingUpload? = nil) {
         guard !isBackingUp && !isDeploying else {
             return
         }
@@ -852,7 +856,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.resetBackupRunLog()
             Self.logBackupPhase("Sync and backup check started with Codex Keep \(Self.appVersionDescription())")
             let result = Result {
-                try Self.runBackupAndPeerSync(settings: settings, forceDaily: forceDaily)
+                try Self.runBackupAndPeerSync(settings: settings, forceDaily: forceDaily, retry: retry)
             }
 
             let elapsed = Date().timeIntervalSince(startedAt)
@@ -1227,7 +1231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    nonisolated private static func runBackupAndPeerSync(settings: BackupSettings, forceDaily: Bool) throws -> BackupAndPeerSyncResult {
+    nonisolated private static func runBackupAndPeerSync(settings: BackupSettings, forceDaily: Bool, retry: OutstandingUpload?) throws -> BackupAndPeerSyncResult {
         let backupService = BackupService()
         let peerSyncService = PeerSyncService(
             allowLegacy: false,
@@ -1303,9 +1307,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backupResult.pendingReviewCount = plans.reduce(0) { $0 + $1.reviewItemCount }
         }
 
+        // Observe the previous heartbeat before replacing it. A fresh write is usually still uploading.
+        do {
+            let health = try CheckIn.uploadStatus(settings: workingSettings, result: backupResult, update: true, retry: retry)
+            logBackupPhase(health.summary)
+            for file in health.files { logBackupPhase("\(file.id) · \(file.description)") }
+        } catch {
+            backupResult.manifest.warnings.append("iCloud upload check failed. \(error.localizedDescription)")
+        }
         try CheckIn.publish(settings: workingSettings, result: backupResult)
-        let health = CheckIn.uploadStatus(result: backupResult)
-        logBackupPhase(health.0)
         for warning in backupResult.manifest.warnings { logBackupPhase(warning) }
         logBackupPhase("Core archive \(backupResult.latestURL?.lastPathComponent ?? "unavailable"), operational archive \(backupResult.dailyURL?.lastPathComponent ?? "off"), \(backupResult.growthReviews.count) folders held for review")
         logBackupPhase("Sync and backup check finished")

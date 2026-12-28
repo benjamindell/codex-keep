@@ -30,6 +30,25 @@ struct MenuPanel: View {
                                         cloudStatus: presentation.cloudStatus)
                         }.buttonStyle(.plain).help("Manage machines and sync")
                     }
+                    if !presentation.uploads.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Awaiting iCloud confirmation").font(.system(size: 12, weight: .medium))
+                            ForEach(presentation.uploads) { file in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(file.id).lineLimit(1).truncationMode(.middle).help(file.id)
+                                        Text(file.description).foregroundStyle(file.needsAttention ? Color.orange : .secondary)
+                                    }
+                                    Spacer()
+                                    if file.canRetry {
+                                        Button("Retry") { perform(.retryUpload(file)) }
+                                            .disabled(presentation.isBusy)
+                                            .help("Briefly rename this shared file and verify it after restoring its name.")
+                                    }
+                                }.font(.system(size: 11))
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).panelCard()
+                    }
                     if let error = presentation.error {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("Needs attention", systemImage: "exclamationmark.circle")
