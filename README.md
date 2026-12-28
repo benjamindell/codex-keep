@@ -6,7 +6,7 @@ Keep uses iCloud Drive/Codex Keep when available. Use Settings > Backups & Resto
 
 - Every five minutes, Keep checks shared categories for changes and publishes them through Exchange. While both Macs are awake, each checks on its own schedule. iCloud delivery can add time.
 - On the first check each local day, Keep also checks both ZIP archives. Core includes skills, instructions, memories, automations, config and enabled development files. Operational includes operational data, other backup-only Markdown folders and optional visualisations.
-- Back Up Now checks both archives immediately. A missing or size-mismatched archive triggers a fresh check. Changed content replaces that day's ZIP. Each archive retains its seven most recent days with changes.
+- Back Up Now checks both archives immediately. A missing or size-mismatched archive triggers a fresh check. Changed content replaces that day's ZIP. Core and Operational each keep their five most recent days with changes. Days without changes do not count towards the limit.
 
 ## Menu bar and settings
 

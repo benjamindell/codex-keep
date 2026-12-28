@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 
 struct ArchiveStore {
+    private static let retainedDays = 5
     let machineRoot: URL
     let work: URL
     let now: Date
@@ -13,6 +14,7 @@ struct ArchiveStore {
         let signature: String
         let itemIDs: [String]
         let size: Int
+        var retainedDays: Int?
     }
 
     private var day: String {
@@ -38,9 +40,32 @@ struct ArchiveStore {
         return (receipt, url)
     }
 
-    func checkedToday(_ group: String) -> URL? {
+    func checkedToday(_ group: String, warnings: inout [String]) -> URL? {
         guard let (receipt, url) = existing(group), receipt.checked == day else { return nil }
+        // Apply a new limit once on upgrade without rebuilding today's ZIP.
+        if receipt.retainedDays != Self.retainedDays {
+            do {
+                try applyRetention(to: group, keeping: url)
+                var updated = receipt
+                updated.retainedDays = Self.retainedDays
+                try JSONEncoder().encode(updated).write(to: receiptURL(group), options: .atomic)
+            } catch {
+                warnings.append("\(group) archive cleanup failed. \(error.localizedDescription)")
+            }
+        }
         return url
+    }
+
+    private func applyRetention(to group: String, keeping archive: URL) throws {
+        let files = try manager.contentsOfDirectory(at: location(group), includingPropertiesForKeys: [.isRegularFileKey])
+            .filter { url in
+                guard url.lastPathComponent.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}\.zip/) != nil else { return false }
+                return try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+            }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        for file in files.dropFirst(Self.retainedDays) where file.lastPathComponent != archive.lastPathComponent {
+            try manager.removeItem(at: file)
+        }
     }
 
     func publish(_ manifest: BackupManifest, from folder: URL, group: String) throws -> URL {
@@ -53,7 +78,7 @@ struct ArchiveStore {
         let directory = location(group)
         let archive: URL
         if let (receipt, url) = existing(group), receipt.signature == signature {
-            if receipt.checked == day { return url }
+            if receipt.checked == day, receipt.retainedDays == Self.retainedDays { return url }
             archive = url
         } else {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -70,15 +95,11 @@ struct ArchiveStore {
                 try manager.moveItem(at: transfer, to: archive)
             }
         }
-        let names = try manager.contentsOfDirectory(atPath: directory.path)
-            .filter { $0.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}\.zip/) != nil }
-            .sorted(by: >)
-        for name in names.dropFirst(7) where name != archive.lastPathComponent {
-            try manager.removeItem(at: directory.appendingPathComponent(name))
-        }
+        try applyRetention(to: group, keeping: archive)
         let receipt = Receipt(checked: day, archive: archive.lastPathComponent, signature: signature,
                               itemIDs: manifest.items.map(\.id).sorted(),
-                              size: try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1)
+                              size: try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1,
+                              retainedDays: Self.retainedDays)
         try JSONEncoder().encode(receipt).write(to: receiptURL(group), options: .atomic)
         return archive
     }

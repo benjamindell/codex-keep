@@ -130,7 +130,7 @@ struct KeepSettingsView: View {
                 }
             }
             settingsGroup("BACKUP & RESTORE") {
-                actionRow("Back up this Mac", detail: "Keep checks both archives daily and saves the last seven days with changes. Back Up Now checks both immediately.",
+                actionRow("Back up this Mac", detail: "Each archive keeps its five most recent days with changes. Keep checks both daily. Back Up Now checks both immediately.",
                           button: presentation.isBackingUp ? "Saving…" : "Back Up Now", action: .backUp)
                     .disabled(!presentation.canChangeSettings)
                 actionRow("Restore to this Mac", detail: "Review a backup and select what to restore. A safety snapshot is saved before replacing local files.",

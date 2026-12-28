@@ -561,57 +561,71 @@ import Testing
     #expect(try Data(contentsOf: original) == Data("original".utf8))
 }
 
-@Test func backupKeepsSevenDailySnapshots() throws {
-    let fileManager = FileManager.default
-    let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    defer { try? fileManager.removeItem(at: root) }
+@Test func archivesKeepTheFiveMostRecentChangedDaysIndependently() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? fm.removeItem(at: root) }
 
-    let codexHome = root.appendingPathComponent(".codex", isDirectory: true)
-    let automations = codexHome.appendingPathComponent("automations", isDirectory: true)
-    let destination = root.appendingPathComponent("Backup", isDirectory: true)
+    let codex = root.appendingPathComponent(".codex")
+    let core = codex.appendingPathComponent("automations/automation.toml")
+    let operational = codex.appendingPathComponent("operational-data/data.json")
+    for file in [core, operational] {
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    }
+    let destination = root.appendingPathComponent("Backup")
+    let machine = destination.appendingPathComponent(Machine.currentName())
+    let coreFolder = machine.appendingPathComponent("Archives/Core")
+    try fm.createDirectory(at: coreFolder, withIntermediateDirectories: true)
+    let unrelated = coreFolder.appendingPathComponent("manual.zip")
+    try Data("keep".utf8).write(to: unrelated)
 
-    try fileManager.createDirectory(at: automations, withIntermediateDirectories: true)
-
-    let settings = BackupSettings(
-        destinationRootPath: destination.path,
-        enabledItemIDs: ["codex-automations"]
-    )
-    let service = BackupService(fileManager: fileManager)
-
-    for dayOffset in 0..<8 {
-        try "day \(dayOffset)".write(
-            to: automations.appendingPathComponent("automation.toml"),
-            atomically: true,
-            encoding: .utf8
-        )
-
-        _ = try service.runBackup(
-            settings: settings,
-            items: DefaultBackupItems.items(homeDirectory: root),
-            now: Date(timeIntervalSince1970: TimeInterval(dayOffset * 86_400))
-        )
+    let settings = BackupSettings(destinationRootPath: destination.path,
+                                  enabledItemIDs: ["codex-automations", "codex-markdown-operational-data"])
+    let calendar = Calendar(identifier: .gregorian)
+    let service = BackupService()
+    for day in 1...12 {
+        try Data("day \(day)".utf8).write(to: core)
+        if day % 2 == 1 {
+            try Data("day \(day)".utf8).write(to: operational)
+        }
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 1, day: day, hour: 12)))
+        let result = try service.runBackup(settings: settings, items: DefaultBackupItems.items(homeDirectory: root), now: now)
+        #expect(result.latestURL != nil)
+        #expect(result.dailyURL != nil)
     }
 
-    let snapshotsURL = destination
-        .appendingPathComponent(Machine.currentName(), isDirectory: true)
-        .appendingPathComponent("Archives/Core", isDirectory: true)
-    let snapshotNames = try fileManager.contentsOfDirectory(atPath: snapshotsURL.path).map { String($0.dropLast(4)) }.sorted()
+    let coreNames = try fm.contentsOfDirectory(atPath: coreFolder.path).sorted()
+    #expect(coreNames == ["2026-01-08.zip", "2026-01-09.zip", "2026-01-10.zip", "2026-01-11.zip", "2026-01-12.zip", "manual.zip"])
+    let operationalNames = try fm.contentsOfDirectory(atPath: machine.appendingPathComponent("Archives/Operational").path).sorted()
+    #expect(operationalNames == ["2026-01-03.zip", "2026-01-05.zip", "2026-01-07.zip", "2026-01-09.zip", "2026-01-11.zip"])
+    #expect(try Data(contentsOf: unrelated) == Data("keep".utf8))
+    let generations = try fm.contentsOfDirectory(atPath: SyncGenerationLayout.generationsURL(in: machine).path)
+    #expect(generations.count == 1) // Neither category participates in peer sync.
+}
 
-    #expect(snapshotNames == [
-        "1970-01-02",
-        "1970-01-03",
-        "1970-01-04",
-        "1970-01-05",
-        "1970-01-06",
-        "1970-01-07",
-        "1970-01-08"
+@Test func upgradingArchiveLimitReusesTodaysBackupWithoutReplacingIt() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let settings = BackupSettings(destinationRootPath: root.path, enabledItemIDs: [])
+    let machine = root.appendingPathComponent(Machine.currentName())
+    let folder = machine.appendingPathComponent("Archives/Core")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    for day in 1...7 {
+        try Data([UInt8(day)]).write(to: folder.appendingPathComponent("2026-01-0\(day).zip"))
+    }
+    let receipt = """
+    {"checked":"2026-01-07","archive":"2026-01-07.zip","signature":"original","itemIDs":[],"size":1}
+    """
+    try Data(receipt.utf8).write(to: machine.appendingPathComponent(".Core-receipt.json"))
+    let now = try #require(Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 1, day: 7, hour: 12)))
+    let result = try BackupService().runBackup(settings: settings, items: [], now: now)
+    #expect(result.manifest.warnings.isEmpty)
+    #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == [
+        "2026-01-03.zip", "2026-01-04.zip", "2026-01-05.zip", "2026-01-06.zip", "2026-01-07.zip"
     ])
-    #expect(fileManager.fileExists(atPath: snapshotsURL.appending(relativePath: "1970-01-08.zip").path))
-    let machineRoot = destination.appendingPathComponent(Machine.currentName(), isDirectory: true)
-    let generationNames = try fileManager.contentsOfDirectory(
-        atPath: SyncGenerationLayout.generationsURL(in: machineRoot).path
-    )
-    #expect(generationNames.count == 1) // Automation changes are backup-only.
+    let current = try #require(result.latestURL)
+    #expect(try Data(contentsOf: current) == Data([7]))
 }
 
 @Test func settingsStoreEnablesNewDefaultItemsForExistingSettings() throws {

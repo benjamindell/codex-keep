@@ -41,8 +41,8 @@ public final class BackupService {
         try fileManager.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let selection = SyncSelection(settings: settings, items: items)
         let archives = ArchiveStore(machineRoot: machineRoot, work: work, now: now)
-        let existingCore = forceDaily ? nil : archives.checkedToday("Core")
         var warnings: [String] = []
+        let existingCore = forceDaily ? nil : archives.checkedToday("Core", warnings: &warnings)
         if existingCore == nil {
             do {
                 try BackupRetentionPolicy.pruneMachineRoot(work, fileManager: fileManager, now: now)
@@ -73,7 +73,7 @@ public final class BackupService {
         }
         if !operational.isEmpty {
             do {
-                if !forceDaily, let existing = archives.checkedToday("Operational") {
+                if !forceDaily, let existing = archives.checkedToday("Operational", warnings: &warnings) {
                     result.dailyURL = existing
                 } else {
                     let dailyURL = staging.appendingPathComponent("Operational")
