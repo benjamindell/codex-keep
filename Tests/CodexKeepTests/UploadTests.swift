@@ -9,6 +9,7 @@ private final class Drive {
     var settings: BackupSettings { BackupSettings(destinationRootPath: root.path, enabledItemIDs: ["codex-skills"]) }
     var machine: URL { settings.workRoot }
     var states: [String: UploadProbe.State] = [:]
+    var refreshable: Set<String> = []
     var version = "v1"
     var online = true
     var moves = 0
@@ -16,7 +17,8 @@ private final class Drive {
         UploadProbe(read: { [unowned self] url in
             if url.pathExtension == "tmp" { moves += 1 }
             let state = states[url.lastPathComponent] ?? .confirmed
-            return .init(state: state, version: version, canMove: state == .waiting)
+            return .init(state: state, version: version, canMove: state == .waiting,
+                         canRefresh: refreshable.contains(url.lastPathComponent))
         }, online: { [unowned self] in online })
     }
 
@@ -35,6 +37,136 @@ private final class Drive {
         try UploadMonitor(machine: machine, work: machine, probe: probe)
             .check(result, now: start.addingTimeInterval(Double(minutes * 60)), update: true, retry: retry)
     }
+
+    func blob(_ result: BackupResult) throws -> URL {
+        let generation = try #require(result.generationURL)
+        let hash = try #require(SyncGenerationLayout.read(generation, machine: machine)?.files.first?.sha256)
+        return SyncGenerationLayout.blobURL(for: hash, in: SyncGenerationLayout.blobsURL(in: machine))
+    }
+}
+
+private func modified(_ url: URL) throws -> Date {
+    try #require(URL(fileURLWithPath: url.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+}
+
+@Test func stalledExchangeRefreshesFileThenItsFolderOnlyOnceWithoutMovingContent() throws {
+    let d = Drive()
+    let result = try d.run()
+    let file = try d.blob(result)
+    let folder = file.deletingLastPathComponent()
+    let original = try Data(contentsOf: file)
+    let old = try modified(file)
+    let folderDate = try modified(folder)
+    d.states[file.lastPathComponent] = .error(4355)
+    d.refreshable = [file.lastPathComponent, folder.lastPathComponent]
+    for minute in stride(from: 0, through: 25, by: 5) { _ = try d.check(result, minute) }
+    _ = try UploadMonitor(machine: d.machine, work: d.machine, probe: d.probe)
+        .check(result, now: d.start.addingTimeInterval(1800), update: false)
+    d.online = false
+    #expect(try d.check(result, 30).needsAttention)
+    #expect(try modified(file) == old)
+    d.online = true
+    _ = try d.check(result, 35)
+    let after = try modified(file)
+    #expect(after != old)
+    d.version = "changed by timestamp"
+    for minute in stride(from: 40, through: 65, by: 5) {
+        #expect(try d.check(result, minute).needsAttention)
+    }
+    #expect(try modified(folder) == folderDate)
+    _ = try d.check(result, 70)
+    let refreshedFolder = try modified(folder)
+    #expect(refreshedFolder != folderDate)
+    d.states.removeAll()
+    #expect(try d.check(result, 75).files.isEmpty)
+    d.states[file.lastPathComponent] = .error(4355)
+    for minute in stride(from: 80, through: 150, by: 5) { _ = try d.check(result, minute) }
+    #expect(try modified(file) == after)
+    #expect(try modified(folder) == refreshedFolder)
+    #expect(try Data(contentsOf: file) == original)
+    #expect(d.moves == 0)
+}
+
+@Test func recoveryRequiresContinuousIdleErrorAndVerifiedContent() throws {
+    let d = Drive()
+    let result = try d.run()
+    let file = try d.blob(result)
+    let generation = try #require(result.generationURL)
+    try Data("corrupted".utf8).write(to: file)
+    let original = try modified(file)
+    let before = try modified(generation)
+    d.states = [file.lastPathComponent: .error(4355), generation.lastPathComponent: .error(4355)]
+    d.refreshable = [file.lastPathComponent, generation.lastPathComponent]
+    for minute in stride(from: 0, through: 25, by: 5) { _ = try d.check(result, minute) }
+    d.refreshable.remove(generation.lastPathComponent)
+    _ = try d.check(result, 30)
+    d.refreshable.insert(generation.lastPathComponent)
+    _ = try d.check(result, 35)
+    for minute in stride(from: 60, through: 85, by: 5) { _ = try d.check(result, minute) }
+    #expect(try modified(generation) == before)
+    d.states["CheckIn.json"] = .error(4354)
+    try CheckIn.publish(settings: d.settings, result: result)
+    _ = try d.check(result, 90)
+    #expect(try modified(generation) == before)
+    d.states.removeValue(forKey: "CheckIn.json")
+    _ = try d.check(result, 95)
+    #expect(try modified(generation) != before)
+    #expect(try modified(file) == original)
+    #expect(d.moves == 0)
+}
+
+@Test func coalescesUnconfirmedCheckInsWithoutDelayingNewGenerations() throws {
+    let d = Drive()
+    try CheckIn.publish(settings: d.settings, result: d.run())
+    let first = try #require(CheckIn.read(d.machine))
+    func publish(_ minutes: Int, _ generation: String, _ state: UploadProbe.State) throws {
+        try CheckIn.publish(CheckIn(machine: first.machine, checked: first.checked.addingTimeInterval(Double(minutes * 60)),
+                                    generation: generation, secondary: first.secondary), in: d.machine, state: state)
+    }
+    try publish(5, first.generation, .uploading)
+    #expect(CheckIn.read(d.machine)?.checked == first.checked)
+    try publish(30, first.generation, .error(4355))
+    #expect(CheckIn.read(d.machine)?.checked == first.checked.addingTimeInterval(1800))
+    try publish(35, "new", .waiting)
+    try publish(40, "conflicting", .conflict)
+    #expect(CheckIn.read(d.machine)?.generation == "new")
+    try publish(45, "new", .confirmed)
+    #expect(CheckIn.read(d.machine)?.checked == first.checked.addingTimeInterval(2700))
+}
+
+@Test func recoveryIsBoundedAcrossRestartsAndNeverRefreshesLinkedFiles() throws {
+    let d = Drive()
+    let result = try d.run()
+    let blobRoot = SyncGenerationLayout.blobsURL(in: d.machine)
+    let source = d.root.appendingPathComponent("source")
+    let fm = FileManager.default
+    let old = Date(timeIntervalSince1970: 1_700_000_000)
+    var files: [URL] = []
+    for index in 0..<8 {
+        try Data("sync \(index)".utf8).write(to: source)
+        let digest = try BackupService.sha256(for: source)
+        let blob = SyncGenerationLayout.blobURL(for: digest, in: blobRoot)
+        try fm.createDirectory(at: blob.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: source.path)
+        if index == 7 {
+            try fm.linkItem(at: source, to: blob)
+        } else {
+            try fm.copyItem(at: source, to: blob)
+        }
+        files.append(blob)
+        d.states[digest] = .error(4355)
+        d.refreshable.insert(digest)
+    }
+    let ledger = d.machine.appendingPathComponent(".pending-uploads.json")
+    try Data(#"{"pending":{},"attempts":{}}"#.utf8).write(to: ledger)
+    for minute in stride(from: 0, through: 30, by: 5) { _ = try d.check(result, minute) }
+    let changed = try files.filter { try modified($0) != old }
+    #expect(changed.count == 4)
+    _ = try d.check(result, 35)
+    _ = try d.check(result, 40)
+    let stillWaiting = try files.filter { try modified($0) == old }
+    #expect(stillWaiting == [files[7]])
+    #expect(try modified(source) == old)
 }
 
 @Test func archiveRotationWaitsForFiveConfirmedDaysAndProtectsPendingSameDayZIP() throws {

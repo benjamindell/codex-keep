@@ -31,8 +31,7 @@ struct MenuPanel: View {
                         }.buttonStyle(.plain).help("Manage machines and sync")
                     }
                     if !presentation.uploads.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Awaiting iCloud confirmation").font(.system(size: 12, weight: .medium))
+                        DisclosureGroup("Delayed uploads (\(presentation.uploads.count))") {
                             ForEach(presentation.uploads) { file in
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -47,7 +46,8 @@ struct MenuPanel: View {
                                     }
                                 }.font(.system(size: 11))
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading).panelCard()
+                        }.font(.system(size: 12, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading).panelCard()
                     }
                     if let error = presentation.error {
                         VStack(alignment: .leading, spacing: 6) {

@@ -21,6 +21,7 @@ struct UploadProbe {
         let state: State
         var version = ""
         var canMove = false
+        var canRefresh = false
     }
 
     var read: (URL) -> Reading
@@ -46,30 +47,39 @@ struct UploadProbe {
         // Use a fresh URL and query the progress flags together or File Provider can omit errors.
         let url = URL(fileURLWithPath: file.path)
         var keys: Set<URLResourceKey> = [
-            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey,
+            .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey,
             .isUbiquitousItemKey, .ubiquitousItemIsUploadingKey, .ubiquitousItemIsUploadedKey,
             .ubiquitousItemUploadingErrorKey, .ubiquitousItemHasUnresolvedConflictsKey,
             .ubiquitousItemIsDownloadingKey, .ubiquitousItemDownloadingStatusKey
         ]
         if #available(macOS 26, *) { keys.insert(.ubiquitousItemIsSyncPausedKey) }
-        guard let v = try? url.resourceValues(forKeys: keys), v.isRegularFile == true,
+        guard let v = try? url.resourceValues(forKeys: keys), v.isRegularFile == true || v.isDirectory == true,
               v.isSymbolicLink == false, v.isUbiquitousItem == true,
-              let date = v.contentModificationDate, let size = v.fileSize else { return Reading(state: .unknown) }
+              let date = v.contentModificationDate else { return Reading(state: .unknown) }
+        let size = v.fileSize ?? 0
         let version = "\(date.timeIntervalSinceReferenceDate.bitPattern)-\(size)"
         var paused: Bool?
         if #available(macOS 26, *) { paused = v.ubiquitousItemIsSyncPaused }
         let state: State
         if v.ubiquitousItemHasUnresolvedConflicts == true { state = .conflict }
         else if paused == true { state = .paused }
-        else if v.ubiquitousItemIsUploading == true { state = .uploading }
         else if let error = v.ubiquitousItemUploadingError { state = .error((error as NSError).code) }
+        else if v.ubiquitousItemIsUploading == true { state = .uploading }
         else if v.ubiquitousItemIsUploaded == true { state = .confirmed }
         else if v.ubiquitousItemIsUploaded == false { state = .waiting }
         else { state = .unknown }
-        let idle = state == .waiting && paused == false && v.ubiquitousItemHasUnresolvedConflicts == false
+        let idle = paused == false && v.ubiquitousItemHasUnresolvedConflicts == false
             && v.ubiquitousItemIsUploading == false && v.ubiquitousItemIsDownloading == false
-            && v.ubiquitousItemDownloadingStatus == .current && SyncFileReadiness.isMaterialized(url)
-        return Reading(state: state, version: version, canMove: idle)
+            && v.ubiquitousItemIsUploaded == false && v.ubiquitousItemDownloadingStatus == .current
+        let unavailable = state == .error(NSUbiquitousFileUbiquityServerNotAvailable)
+            && (v.ubiquitousItemUploadingError as NSError?)?.domain == NSCocoaErrorDomain
+        if v.isDirectory == true {
+            return Reading(state: .unknown, version: version, canRefresh: idle && (state == .waiting || unavailable))
+        }
+        guard v.fileSize != nil else { return Reading(state: .unknown) }
+        let local = idle && SyncFileReadiness.isMaterialized(url)
+        return Reading(state: state, version: version, canMove: local && state == .waiting,
+                       canRefresh: local && unavailable)
     }
 }
 
@@ -98,12 +108,15 @@ struct UploadMonitor {
         var firstSeen: Date
         var lastSeen: Date
         var idleSince: Date?
+        var stalledSince: Date?
     }
 
     private struct Ledger: Codable {
         var pending: [String: Record] = [:]
         // Keep the attempt even if File Provider briefly reports success then backtracks.
         var attempts: [String: String] = [:]
+        // Exchange names are immutable. A timestamp change must not buy another attempt.
+        var refreshed: [String: Date]?
     }
 
     private var ledger: URL { work.appendingPathComponent(".pending-uploads.json") }
@@ -153,48 +166,98 @@ struct UploadMonitor {
         let previous = FileManager.default.fileExists(atPath: ledger.path)
             ? try JSONDecoder().decode(Ledger.self, from: Data(contentsOf: ledger)) : Ledger()
         var next = Ledger(attempts: previous.attempts.filter { inventory.paths.contains($0.key) })
+        let parents = Set(inventory.paths.map { ($0 as NSString).deletingLastPathComponent })
+        next.refreshed = previous.refreshed?.filter { inventory.paths.contains($0.key) || parents.contains($0.key) } ?? [:]
         var files: [OutstandingUpload] = []
         var candidate: String?
+        var refreshes: [(path: String, key: String, version: String)] = []
         var blocked = false
+        var recoveryBlocked = false
         for path in inventory.paths.sorted() {
             var item = probe.read(machine.appendingPathComponent(path))
             if inventory.unreadable.contains(path) {
                 if item.state == .confirmed { item = .init(state: .unknown, version: item.version) }
                 item.canMove = false
+                item.canRefresh = false
             }
             guard item.state != .confirmed else { continue }
             let heartbeat = path == "Exchange/CheckIn.json"
-            // Check-in is rewritten on every pass. Track consecutive missed deliveries across versions.
+            let shared = path.hasPrefix("Exchange/")
+            // A newer check-in can replace one whose upload is still unconfirmed.
             var record = previous.pending[path] ?? Record(version: item.version, firstSeen: now, lastSeen: now)
+            let refreshed = next.refreshed?[path]
             if !heartbeat && !item.version.isEmpty && item.version != record.version {
-                record = Record(version: item.version, firstSeen: now, lastSeen: now)
+                let firstSeen = refreshed == nil ? now : record.firstSeen
+                record = Record(version: item.version, firstSeen: firstSeen, lastSeen: now)
             }
-            if case .error = item.state { blocked = true }
-            if !item.canMove || now.timeIntervalSince(record.lastSeen) > 2.5 * BackupSettings.syncInterval {
+            if case .error(let code) = item.state {
+                blocked = true
+                if code != NSUbiquitousFileUbiquityServerNotAvailable { recoveryBlocked = true }
+            }
+            if item.state == .paused { recoveryBlocked = true }
+            let gap = now.timeIntervalSince(record.lastSeen) > 2.5 * BackupSettings.syncInterval
+            if !item.canMove || gap {
                 record.idleSince = nil
             }
             if item.canMove && record.idleSince == nil { record.idleSince = now }
+            let stalled = shared && item.canRefresh && !item.version.isEmpty && UploadRepair.managed(path)
+                && item.state == .error(NSUbiquitousFileUbiquityServerNotAvailable)
+            if gap || !stalled { record.stalledSince = nil }
+            if stalled && record.stalledSince == nil { record.stalledSince = now }
+            if let since = record.stalledSince, now.timeIntervalSince(since) >= Self.delay {
+                if let refreshed {
+                    let shard = (path as NSString).deletingLastPathComponent
+                    if path.hasPrefix("Exchange/Blobs/"), next.refreshed?[shard] == nil,
+                       now.timeIntervalSince(refreshed) >= Self.delay {
+                        refreshes.append((path, shard, item.version))
+                    }
+                } else {
+                    refreshes.append((path, path, item.version))
+                }
+            }
             record.lastSeen = now
             let age = max(0, now.timeIntervalSince(record.firstSeen))
             let attempted = next.attempts[path] == record.version
             let eligible = item.canMove && !attempted && !heartbeat && UploadRepair.managed(path)
                 && now.timeIntervalSince(record.idleSince ?? now) >= Self.delay
-            let shared = path.hasPrefix("Exchange/")
             if eligible && candidate == nil && (retry == nil ? !shared : shared && retry?.id == path && retry?.version == item.version) {
                 candidate = path
             }
             next.pending[path] = record
             let label = heartbeat && age < Self.delay ? "checking in" : item.state.label
-            let reason = attempted ? " · retry used" : ""
+            let reason = attempted ? " · retry used" : refreshed != nil ? " · timestamp refreshed" : ""
             let elapsed = age < 60 ? "<1 min" : "\(Int(age / 60)) min"
             files.append(OutstandingUpload(id: path, description: "\(label) · \(elapsed)\(reason)",
-                needsAttention: age >= Self.delay && item.state != .uploading,
+                needsAttention: age >= Self.delay,
                 canRetry: eligible && shared, version: item.version))
         }
 
         if update {
-            if !next.pending.isEmpty || !previous.pending.isEmpty || next.attempts != previous.attempts {
+            if !next.pending.isEmpty || !previous.pending.isEmpty || next.attempts != previous.attempts ||
+                next.refreshed != previous.refreshed {
                 try JSONEncoder().encode(next).write(to: ledger, options: .atomic)
+            }
+            if retry == nil, !refreshes.isEmpty, !recoveryBlocked, probe.online() {
+                let repair = UploadRepair(machine: machine, work: work)
+                var changed = 0
+                var directories = Set<String>()
+                for request in refreshes {
+                    let (path, key, version) = request
+                    // File Provider can coalesce several events in the same directory.
+                    let directory = (path as NSString).deletingLastPathComponent
+                    guard !directories.contains(directory) else { continue }
+                    try repair.refresh(path, version: version, parent: path != key, probe: probe) {
+                        next.refreshed?[key] = now
+                        directories.insert(directory)
+                        try JSONEncoder().encode(next).write(to: ledger, options: .atomic)
+                        changed += 1
+                    }
+                    if changed == 4 { break }
+                }
+                if changed > 0 {
+                    let report = try check(result, now: now, update: false)
+                    return UploadReport(summary: "\(report.summary) · refreshed \(changed) timestamps", files: report.files)
+                }
             }
             if let path = candidate, let record = next.pending[path] {
                 guard !blocked, probe.online() else {

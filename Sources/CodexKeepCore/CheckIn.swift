@@ -24,10 +24,23 @@ public struct CheckIn: Codable, Sendable {
         let record = Self(machine: result.manifest.machineName, checked: result.manifest.createdAt,
                           generation: generation.lastPathComponent, secondary: settings.secondaryMachineMode)
         let root = URL(fileURLWithPath: settings.destinationRootPath)
-        try JSONEncoder().encode(record).write(to: url(root.appendingPathComponent(record.machine)), options: .atomic)
+        let machine = root.appendingPathComponent(record.machine)
+        let file = url(machine)
+        let state = FileManager.default.fileExists(atPath: file.path)
+            ? UploadProbe.forDestination(machine)?.read(file).state : nil
+        try publish(record, in: machine, state: state ?? .confirmed)
         for peer in settings.trustedMachineNames {
             SyncFileReadiness.request(url(root.appendingPathComponent(peer)))
         }
+    }
+
+    // A missed check-in should not create a new iCloud version every five minutes.
+    static func publish(_ record: Self, in machine: URL, state: UploadProbe.State) throws {
+        guard state != .paused, state != .conflict else { return }
+        if state != .confirmed, let previous = read(machine),
+           previous.generation == record.generation, previous.secondary == record.secondary,
+           record.checked.timeIntervalSince(previous.checked) < 30 * 60 { return }
+        try JSONEncoder().encode(record).write(to: url(machine), options: .atomic)
     }
 
     public static func uploadStatus(settings: BackupSettings, result: BackupResult,

@@ -223,8 +223,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         presentation.isPullingRepositories = isPullingRepositories
         presentation.launchAtLogin = isLaunchAtLoginEnabled
         presentation.version = Self.appVersionDescription()
-        presentation.error = lastError?.localizedDescription
-        presentation.activity = isDeploying ? "Restoring" : isBackingUp ? "Saving" : isPullingRepositories ? "Pulling" : lastError != nil ? "Needs attention" : "Ready"
+        // Keep the last alert visible until its replacement is ready.
+        if isBackingUp || isDeploying || isPullingRepositories || lastError != nil {
+            presentation.error = lastError?.localizedDescription
+        }
+        presentation.activity = isDeploying ? "Restoring" : isBackingUp ? "Saving" : isPullingRepositories ? "Pulling" : presentation.error != nil ? "Needs attention" : "Ready"
         let settings = settingsStore.settings
         let result = lastResult
         presentation.reviews = result?.growthReviews ?? []
@@ -239,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard self.overviewRequestID == requestID else { return }
                 self.presentation.categories = categories
                 self.presentation.cloudStatus = cloud?.summary ?? (result == nil ? "Checking backup status" : "Cannot verify iCloud uploads")
-                self.presentation.uploads = cloud?.files ?? []
+                self.presentation.uploads = cloud?.files.filter(\.needsAttention) ?? []
                 var issues = result?.manifest.warnings ?? []
                 if cloud?.needsAttention == true || (result != nil && cloud == nil) {
                     issues.insert(self.presentation.cloudStatus, at: 0)
@@ -255,10 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let skipped = self.lastPeerSyncResult?.skippedItemCount, skipped > 0 {
                     issues.append("\(skipped) files awaiting download")
                 }
-                if !self.presentation.isBusy, self.lastError == nil, !issues.isEmpty {
-                    self.presentation.error = issues.joined(separator: "\n")
-                    self.presentation.activity = "Needs attention"
-                    self.presentation.status = issues[0]
+                if !self.presentation.isBusy, self.lastError == nil {
+                    self.presentation.error = issues.isEmpty ? nil : issues.joined(separator: "\n")
+                    self.presentation.activity = issues.isEmpty ? "Ready" : "Needs attention"
+                    self.presentation.status = issues.first ?? self.statusTitle()
                 }
                 self.presentation.machines = machines.map { machine in
                     guard machine.isCurrent, let result = self.lastResult else { return machine }

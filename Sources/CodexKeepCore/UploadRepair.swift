@@ -1,6 +1,6 @@
 import Foundation
 
-/// Move one immutable file at a time. Never replace a file that appeared at either name.
+/// Repair only this Mac's verified backup artifacts.
 struct UploadRepair {
     let machine: URL
     let work: URL
@@ -48,6 +48,44 @@ struct UploadRepair {
         struct Owner: Decodable { let appName, machineName: String }
         let owner = try? JSONDecoder().decode(Owner.self, from: data)
         return process.terminationStatus == 0 && owner?.appName == "Codex Keep" && owner?.machineName == machine.lastPathComponent
+    }
+
+    /// Signal a missed File Provider event without briefly removing a shared file.
+    /// Use a descriptor so a replacement at the same path never gets the timestamp.
+    func refresh(_ path: String, version: String, parent: Bool, probe: UploadProbe,
+                 markAttempt: () throws -> Void) throws {
+        guard Self.managed(path), path.hasPrefix("Exchange/"),
+              !parent || path.hasPrefix("Exchange/Blobs/") else { return }
+        let (file, _) = try urls(Journal(path: path, id: UUID(), digest: ""))
+        let target = parent ? file.deletingLastPathComponent() : file
+        func ready() -> Bool {
+            let current = probe.read(file)
+            return current.canRefresh && current.version == version && SyncFileReadiness.isMaterialized(file)
+                && (!parent || probe.read(target).canRefresh)
+        }
+        var child = stat()
+        guard ready(), lstat(file.path, &child) == 0, child.st_nlink == 1,
+              (child.st_mode & S_IFMT) == S_IFREG else { return }
+        let fd = open(target.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var original = stat()
+        guard fstat(fd, &original) == 0,
+              (original.st_mode & S_IFMT) == (parent ? S_IFDIR : S_IFREG) else { return }
+        let digest = try BackupService.sha256(for: file)
+        guard try belongsToKeep(file, digest: digest), ready() else { return }
+        var current = stat()
+        guard lstat(file.path, &current) == 0, current.st_ino == child.st_ino, current.st_dev == child.st_dev,
+              current.st_nlink == 1, lstat(target.path, &current) == 0, current.st_dev == original.st_dev,
+              current.st_ino == original.st_ino,
+              current.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec,
+              current.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec else { return }
+        try markAttempt()
+        let times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), timespec(tv_sec: 0, tv_nsec: Int(UTIME_NOW))]
+        guard futimens(fd, times) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard SyncFileReadiness.isMaterialized(file), try BackupService.sha256(for: file) == digest else {
+            throw BackupServiceError.unableToPublishBackup("Could not verify \(path) after refreshing its timestamp.")
+        }
     }
 
     func retry(_ path: String, version: String, probe: UploadProbe, markAttempt: () throws -> Void) throws {
