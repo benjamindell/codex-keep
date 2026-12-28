@@ -1,7 +1,7 @@
-# Codex Keep 0.2.4
+# Codex Keep 0.2.5
 
-Codex Keep now protects backups while iCloud catches up.
+Codex Keep can now help iCloud notice stalled sync files on macOS 26 or later.
 
-- Keep five confirmed backups per category plus any still awaiting upload.
-- See which files are waiting and for how long in the menu bar.
-- On macOS 26 or later, Keep retries an idle ZIP once after 30 minutes. You choose when to retry eligible shared files.
+- After 30 minutes of idle checks with error 4355, Keep refreshes a verified file’s timestamp without moving it. If needed, it can refresh the folder once too.
+- Keep sends fewer repeat check-ins while iCloud catches up.
+- Expand Delayed uploads in the menu to see what still needs attention.
