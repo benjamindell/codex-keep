@@ -1,6 +1,7 @@
-# Codex Keep 0.2.3
+# Codex Keep 0.2.4
 
-Codex Keep now keeps the five most recent days with changes for each ZIP archive.
+Codex Keep now protects backups while iCloud catches up.
 
-- Core and Operational each keep five backups, even if they change on different days.
-- The first check after updating removes older dated ZIPs without rebuilding a backup already checked today.
+- Keep five confirmed backups per category plus any still awaiting upload.
+- See which files are waiting and for how long in the menu bar.
+- On macOS 26 or later, Keep retries an idle ZIP once after 30 minutes. You choose when to retry eligible shared files.
