@@ -4,9 +4,9 @@ Codex Keep is a tiny macOS menu bar app that backs up selected Codex local state
 
 Keep uses iCloud Drive/Codex Keep when available. Use Settings > Backups & Restore to choose categories on each Mac. Archives and sync files have no app-level encryption. Anyone with access to this folder can read the contents, including credentials if enabled.
 
-- Core checks run every 30 minutes by default. They cover skills, instructions, memories, automation definitions and state, config and any enabled development files.
-- Operational checks run daily. They cover `~/.codex/operational-data` (even without Markdown), other newly discovered Markdown folders and optional visualisations. Back Up Now checks both groups.
-- Each group gets a ZIP only when its contents change. Changes on the same day replace that day's ZIP. Each group retains its seven most recent days with changes.
+- Every five minutes, Keep checks shared categories for changes and publishes them through Exchange. While both Macs are awake, each checks on its own schedule. iCloud delivery can add time.
+- On the first check each local day, Keep also checks both ZIP archives. Core includes skills, instructions, memories, automations, config and enabled development files. Operational includes operational data, other backup-only Markdown folders and optional visualisations.
+- Back Up Now checks both archives immediately. A missing or size-mismatched archive triggers a fresh check. Changed content replaces that day's ZIP. Each archive retains its seven most recent days with changes.
 
 ## Menu bar and settings
 
@@ -60,11 +60,11 @@ Use `Settings > Machines & Sync` to choose which other Codex Keep machine folder
 
 Use `Settings > Automations > Manage…` to move local automations to another trusted Mac. Codex Keep writes a pending move package into the target machine folder, saves an `Automation Move Safety` snapshot on the source Mac, and then removes the selected local automation folders.
 
-The target Mac installs pending incoming moves automatically before its next backup run, using only the automation IDs listed in the approved move manifest. `Manage Automations...` also shows pending incoming moves and can install them manually. If an installed automation replaces an existing local automation, Codex Keep saves an automation move safety snapshot on the target Mac first. Automations are still excluded from trusted-machine sync, so scheduled jobs do not duplicate across Macs.
+The target Mac installs pending incoming moves automatically at its next sync check, using only the automation IDs listed in the approved move manifest. `Manage Automations...` also shows pending incoming moves and can install them manually. If an installed automation replaces an existing local automation, Codex Keep saves an automation move safety snapshot on the target Mac first. Automations are still excluded from trusted-machine sync, so scheduled jobs do not duplicate across Macs.
 
 For recovery, use Review Backup on the source Mac and choose the dated `Automation Move Safety` folder. To recover elsewhere, transfer that folder first. The review lists only the automations included in that move.
 
-Each backup run writes phase diagnostics to `~/Library/Logs/Codex Keep/last-run.log` so long-running saves can be traced to the exact step.
+Each sync and backup check writes phase diagnostics to `~/Library/Logs/Codex Keep/last-run.log` so long-running saves can be traced to the exact step.
 
 Scheduled runs request unavailable iCloud content and retry it later instead of waiting. If a backup still takes longer than ten minutes, Codex Keep reports the last logged phase but keeps the run active until its worker finishes, preventing overlapping backups and preserving any late successful state.
 

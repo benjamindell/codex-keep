@@ -39,46 +39,65 @@ public final class BackupService {
             .appendingPathComponent(Machine.currentName(), isDirectory: true)
         let work = settings.workRoot
         try fileManager.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let selection = SyncSelection(settings: settings, items: items)
+        let archives = ArchiveStore(machineRoot: machineRoot, work: work, now: now)
+        let existingCore = forceDaily ? nil : archives.checkedToday("Core")
+        var warnings: [String] = []
+        if existingCore == nil {
+            do {
+                try BackupRetentionPolicy.pruneMachineRoot(work, fileManager: fileManager, now: now)
+            } catch {
+                warnings.append("Local housekeeping failed. \(error.localizedDescription)")
+            }
+        }
         let staging = work.appendingPathComponent(".staging-\(UUID().uuidString)")
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fileManager.removeItem(at: staging) }
-        var warnings: [String] = []
-        do {
-            try BackupRetentionPolicy.pruneMachineRoot(work, fileManager: fileManager, now: now)
-        } catch {
-            warnings.append("Local housekeeping failed. \(error.localizedDescription)")
-        }
-
         let enabled = items.filter(settings.isEnabled)
-        let core = enabled.filter { !settings.isDaily($0) }
-        let daily = enabled.filter(settings.isDaily)
-        let archives = ArchiveStore(machineRoot: machineRoot, work: work, now: now)
+        let operational = enabled.filter(settings.usesOperationalArchive)
+
+        // Between backups, leave automation history and other backup-only files untouched.
+        let inputs = existingCore == nil ? enabled.filter { !settings.usesOperationalArchive($0) } : selection.items
         let coreURL = staging.appendingPathComponent("Core")
-        let manifest = try stage(core, at: coreURL, settings: settings, now: now)
-        let latest = try archives.publish(manifest, from: coreURL, group: "Core")
-        var result = BackupResult(manifest: manifest, latestURL: latest)
-        let selection = SyncSelection(settings: settings, items: items)
+        let manifest = try stage(inputs, at: coreURL, settings: settings, now: now)
+        var result = BackupResult(manifest: manifest, latestURL: existingCore)
+
+        // Failed archives have no successful receipt for today. Retry them on the next check
+        // without blocking trusted-machine sync or the other archive.
+        if existingCore == nil {
+            do {
+                result.latestURL = try archives.publish(manifest, from: coreURL, group: "Core")
+            } catch {
+                result.manifest.warnings.append("Core backup failed. \(error.localizedDescription)")
+            }
+        }
+        if !operational.isEmpty {
+            do {
+                if !forceDaily, let existing = archives.checkedToday("Operational") {
+                    result.dailyURL = existing
+                } else {
+                    let dailyURL = staging.appendingPathComponent("Operational")
+                    let data = try stage(operational, at: dailyURL, settings: settings, now: now)
+                    result.dailyURL = try archives.publish(data, from: dailyURL, group: "Operational")
+                    result.manifest.warnings += data.warnings
+                }
+            } catch {
+                result.manifest.warnings.append("Operational backup failed. \(error.localizedDescription)")
+            }
+        }
+        result.manifest.warnings += warnings
+
+        // Never publish an incomplete set of shared files as a new sync generation.
+        let sharedIDs = Set(selection.items.map(\.id))
+        guard !manifest.items.contains(where: { $0.status == .failed && sharedIDs.contains($0.id) }) else {
+            throw BackupServiceError.unableToPublishBackup(manifest.warnings.joined(separator: "\n"))
+        }
         let publication = try publishSyncGeneration(
             in: machineRoot, from: coreURL, manifest: manifest, now: now,
             selection: selection, approvals: settings.approvedGrowth
         )
         result.growthReviews = publication.holds
         result.generationURL = publication.url.resolvingSymlinksInPath()
-        if !daily.isEmpty {
-            do {
-                if !forceDaily, let existing = archives.checkedToday(items: daily) {
-                    result.dailyURL = existing
-                } else {
-                    let dailyURL = staging.appendingPathComponent("Operational")
-                    let data = try stage(daily, at: dailyURL, settings: settings, now: now)
-                    result.dailyURL = try archives.publish(data, from: dailyURL, group: "Operational")
-                    warnings += data.warnings
-                }
-            } catch {
-                warnings.append("Operational backup failed. \(error.localizedDescription)")
-            }
-        }
-        result.manifest.warnings += warnings
         return result
     }
 
@@ -219,7 +238,8 @@ public final class BackupService {
         if let previous, let previousURL,
            previous.machineName == manifest.machineName,
            previous.secondaryMachineMode == manifest.secondaryMachineMode,
-           previous.tombstones == syncManifest.tombstones,
+           // ISO 8601 in the manifest drops subsecond precision from in-memory deletion dates.
+           try encoder.encode(previous.tombstones) == encoder.encode(syncManifest.tombstones),
            previous.files.elementsEqual(syncableFiles, by: {
                $0.backupRelativePath == $1.backupRelativePath && $0.sha256 == $1.sha256
            }) {

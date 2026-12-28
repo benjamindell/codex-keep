@@ -1,9 +1,11 @@
 import Foundation
 
 public struct BackupSettings: Codable, Equatable, Sendable {
+    public static let syncIntervalMinutes = 5
+    public static let syncInterval: TimeInterval = TimeInterval(syncIntervalMinutes * 60)
+
     public var destinationRootPath: String
     public var enabledItemIDs: Set<String>
-    public var backupIntervalMinutes: Int
     public var removedMachineNames: Set<String>
     public var trustedMachineNames: Set<String>
     public var automaticallySyncTrustedMachines: Bool
@@ -17,7 +19,6 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     public init(
         destinationRootPath: String,
         enabledItemIDs: Set<String>,
-        backupIntervalMinutes: Int = 30,
         trustedMachineNames: Set<String> = [],
         removedMachineNames: Set<String> = [],
         automaticallySyncTrustedMachines: Bool = false,
@@ -28,7 +29,6 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     ) {
         self.destinationRootPath = destinationRootPath
         self.enabledItemIDs = enabledItemIDs
-        self.backupIntervalMinutes = backupIntervalMinutes
         self.removedMachineNames = removedMachineNames
         self.trustedMachineNames = trustedMachineNames.subtracting(removedMachineNames)
         self.automaticallySyncTrustedMachines = automaticallySyncTrustedMachines
@@ -41,7 +41,6 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case destinationRootPath
         case enabledItemIDs
-        case backupIntervalMinutes
         case removedMachineNames
         case trustedMachineNames
         case automaticallySyncTrustedMachines
@@ -56,7 +55,6 @@ public struct BackupSettings: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.destinationRootPath = try container.decode(String.self, forKey: .destinationRootPath)
         self.enabledItemIDs = try container.decode(Set<String>.self, forKey: .enabledItemIDs)
-        self.backupIntervalMinutes = try container.decodeIfPresent(Int.self, forKey: .backupIntervalMinutes) ?? 30
         self.removedMachineNames = try container.decodeIfPresent(Set<String>.self, forKey: .removedMachineNames) ?? []
         self.trustedMachineNames = (try container.decodeIfPresent(Set<String>.self, forKey: .trustedMachineNames) ?? []).subtracting(removedMachineNames)
         self.automaticallySyncTrustedMachines = try container.decodeIfPresent(Bool.self, forKey: .automaticallySyncTrustedMachines) ?? false

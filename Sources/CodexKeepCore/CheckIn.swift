@@ -31,7 +31,8 @@ public struct CheckIn: Codable, Sendable {
     }
 
     public static func uploadStatus(result: BackupResult) -> (String, Bool) {
-        let machine = result.latestURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard let generation = result.generationURL else { return ("Waiting for sync files", true) }
+        let machine = generation.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let files = [result.latestURL, result.dailyURL, result.generationURL, url(machine)].compactMap { $0 }
         guard machine.path.contains("/Library/Mobile Documents/") || FileManager.default.isUbiquitousItem(at: machine)
         else { return ("Local folder", false) }
@@ -40,10 +41,10 @@ public struct CheckIn: Codable, Sendable {
         var targets = files
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let gen = result.generationURL, SyncFileReadiness.isMaterialized(gen),
-              let data = try? Data(contentsOf: gen),
+        guard SyncFileReadiness.isMaterialized(generation),
+              let data = try? Data(contentsOf: generation),
               let manifest = try? decoder.decode(BackupManifest.self, from: data),
-              read(machine)?.generation == gen.lastPathComponent else {
+              read(machine)?.generation == generation.lastPathComponent else {
             return ("Waiting to verify iCloud sync files", true)
         }
         let blobs = SyncGenerationLayout.blobsURL(in: machine)

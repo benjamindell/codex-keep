@@ -112,7 +112,7 @@ import Testing
 
 @Test func oldSettingsDecodeWithoutRemovedMachines() throws {
     let data = Data("""
-    {"destinationRootPath":"/backups","enabledItemIDs":[],"trustedMachineNames":["Studio"],"automaticallySyncTrustedMachines":true}
+    {"destinationRootPath":"/backups","enabledItemIDs":[],"backupIntervalMinutes":30,"trustedMachineNames":["Studio"],"automaticallySyncTrustedMachines":true}
     """.utf8)
     let settings = try JSONDecoder().decode(BackupSettings.self, from: data)
     #expect(settings.removedMachineNames.isEmpty)

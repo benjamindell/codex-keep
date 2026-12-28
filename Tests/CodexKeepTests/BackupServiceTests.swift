@@ -116,11 +116,12 @@ import Testing
     let enabledResult = try BackupService(fileManager: fileManager).runBackup(
         settings: enabledSettings,
         items: items,
-        now: Date(timeIntervalSince1970: 1)
+        now: Date(timeIntervalSince1970: 1),
+        forceDaily: true
     )
 
     let dev = root.appendingPathComponent("Dev")
-    try PayloadArchive.extract(archiveURL: enabledResult.latestURL, to: dev)
+    try PayloadArchive.extract(archiveURL: #require(enabledResult.latestURL), to: dev)
     #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.env").path))
     #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "AWS/credentials").path))
     #expect(fileManager.fileExists(atPath: dev.appending(relativePath: "Git Repos/github.com/example/example-app/.env.local").path))
@@ -176,7 +177,7 @@ import Testing
     #expect(result.manifest.files.contains { $0.backupRelativePath == "Git Repos/github.com/example/example-app/.env" })
     #expect(!result.manifest.files.contains { $0.backupRelativePath == "Git Repos/github.com/example/example-app/.vscode/settings.json" })
     let restored = root.appendingPathComponent("Restored")
-    try PayloadArchive.extract(archiveURL: result.latestURL, to: restored)
+    try PayloadArchive.extract(archiveURL: #require(result.latestURL), to: restored)
     #expect(!fileManager.fileExists(atPath: restored.appending(relativePath: "Git Repos/github.com/example/example-app/.vscode/settings.json").path))
 }
 
@@ -313,7 +314,7 @@ import Testing
     )
 
     let latest = root.appendingPathComponent("Unpacked")
-    try PayloadArchive.extract(archiveURL: result.latestURL, to: latest)
+    try PayloadArchive.extract(archiveURL: #require(result.latestURL), to: latest)
     let daily = root.appendingPathComponent("Daily")
     try PayloadArchive.extract(archiveURL: #require(result.dailyURL), to: daily)
     let machineRoot = destination.appendingPathComponent(Machine.currentName(), isDirectory: true)
@@ -347,7 +348,7 @@ import Testing
 
     let extractedArchive = root.appendingPathComponent("Extracted", isDirectory: true)
     try PayloadArchive.extract(
-        archiveURL: result.latestURL,
+        archiveURL: #require(result.latestURL),
         to: extractedArchive
     )
     #expect(fileManager.fileExists(atPath: extractedArchive.appending(relativePath: "Codex/skills/custom-skill/SKILL.md").path))
@@ -470,7 +471,7 @@ import Testing
     )
 
     let extracted = root.appendingPathComponent("Unpacked")
-    try PayloadArchive.extract(archiveURL: result.latestURL, to: extracted)
+    try PayloadArchive.extract(archiveURL: #require(result.latestURL), to: extracted)
     #expect(!fileManager.fileExists(atPath: extracted.appending(relativePath: "Codex/skills/heysummit-intercom-article-audit/SKILL.md").path))
     #expect(!fileManager.fileExists(atPath: extracted.appending(relativePath: "Codex/skills/heysummit-intercom-article-audit/README.md").path))
     #expect(!result.manifest.files.contains {
@@ -494,7 +495,7 @@ import Testing
 
     let extractedArchive = root.appendingPathComponent("Extracted", isDirectory: true)
     try PayloadArchive.extract(
-        archiveURL: result.latestURL,
+        archiveURL: #require(result.latestURL),
         to: extractedArchive
     )
     #expect(!fileManager.fileExists(
@@ -509,7 +510,7 @@ import Testing
     ))
 }
 
-@Test func backupReplacesTodaysArchiveWithoutChangingLegacyFolders() throws {
+@Test func manualBackupReplacesTodaysArchiveWithoutChangingLegacyFolders() throws {
     let fileManager = FileManager.default
     let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? fileManager.removeItem(at: root) }
@@ -549,12 +550,13 @@ import Testing
     let secondResult = try service.runBackup(
         settings: settings,
         items: DefaultBackupItems.items(homeDirectory: root),
-        now: Date(timeIntervalSince1970: 1)
+        now: Date(timeIntervalSince1970: 1),
+        forceDaily: true
     )
 
     #expect(secondResult.latestURL == firstResult.latestURL)
     let unpacked = root.appendingPathComponent("Unpacked")
-    try PayloadArchive.extract(archiveURL: secondResult.latestURL, to: unpacked)
+    try PayloadArchive.extract(archiveURL: #require(secondResult.latestURL), to: unpacked)
     #expect(try String(contentsOf: unpacked.appendingPathComponent("Codex/automations/automation.toml"), encoding: .utf8) == "second")
     #expect(try Data(contentsOf: original) == Data("original".utf8))
 }

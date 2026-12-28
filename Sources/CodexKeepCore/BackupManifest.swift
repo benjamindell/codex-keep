@@ -78,7 +78,7 @@ public struct BackupManifestItem: Codable, Equatable, Sendable {
 
 public struct BackupResult: Equatable, Sendable {
     public var manifest: BackupManifest
-    public var latestURL: URL
+    public var latestURL: URL?
     public var dailyURL: URL?
     public var growthReviews: [GrowthReview] = []
     public var generationURL: URL?

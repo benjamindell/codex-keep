@@ -5,7 +5,6 @@ struct MachineCard: View {
     let machine: MachineOverview
     var activity: String? = nil
     var cloudStatus: String = ""
-    var backupIntervalMinutes = 30
     var trust: Binding<Bool>? = nil
     var remove: (() -> Void)? = nil
     var canChangeSettings = true
@@ -24,7 +23,7 @@ struct MachineCard: View {
 
     private var statusColor: Color {
         guard let date = machine.lastBackupAt else { return .secondary }
-        return Date().timeIntervalSince(date) > Double(max(backupIntervalMinutes, 5) * 120) ? .orange : .green
+        return Date().timeIntervalSince(date) > 2 * BackupSettings.syncInterval ? .orange : .green
     }
 
     var body: some View {

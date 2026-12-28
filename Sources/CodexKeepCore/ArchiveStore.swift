@@ -38,9 +38,8 @@ struct ArchiveStore {
         return (receipt, url)
     }
 
-    func checkedToday(items: [BackupItem]) -> URL? {
-        guard let (receipt, url) = existing("Operational"),
-              receipt.checked == day, receipt.itemIDs == items.map(\.id).sorted() else { return nil }
+    func checkedToday(_ group: String) -> URL? {
+        guard let (receipt, url) = existing(group), receipt.checked == day else { return nil }
         return url
     }
 

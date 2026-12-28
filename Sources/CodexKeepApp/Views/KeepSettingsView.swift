@@ -35,7 +35,7 @@ struct KeepSettingsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         if !presentation.canChangeSettings {
-                            Label("Settings can be changed when the current backup or restore finishes.", systemImage: "clock")
+                            Label("Settings can be changed when the current sync, backup or restore finishes.", systemImage: "clock")
                                 .font(.system(size: 12)).foregroundStyle(.secondary)
                         }
                         switch section {
@@ -64,7 +64,7 @@ struct KeepSettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             settingsGroup("THIS GROUP") {
                 ForEach(presentation.machines) { machine in
-                    MachineCard(machine: machine, cloudStatus: presentation.cloudStatus, backupIntervalMinutes: presentation.settings.backupIntervalMinutes,
+                    MachineCard(machine: machine, cloudStatus: presentation.cloudStatus,
                                 trust: machine.isCurrent ? nil : Binding(
                                     get: { presentation.settings.trustedMachineNames.contains(machine.name) },
                                     set: { trusted in
@@ -96,7 +96,7 @@ struct KeepSettingsView: View {
             }
             if !presentation.reviews.isEmpty {
                 settingsGroup("LARGE OUTGOING CHANGES") {
-                    Text("These files are backed up. Review the folder before sharing this version with your other Macs.").font(.caption)
+                    Text("Review the folder before sharing this version with your other Macs.").font(.caption)
                     ForEach(presentation.reviews) { review in
                         actionRow(review.id, detail: review.summary, button: "Review…", action: .approve(review))
                             .disabled(!presentation.canChangeSettings)
@@ -111,7 +111,7 @@ struct KeepSettingsView: View {
                 if presentation.settings.trustedMachineNames.isEmpty {
                     Text("Trust another Mac above to enable automatic sync.").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                Text("Choose what to sync in Backups & Restore.").font(.caption).foregroundStyle(.secondary)
+                Text("Keep checks for changes every \(BackupSettings.syncIntervalMinutes) minutes. Choose what to sync in Backups & Restore.").font(.caption).foregroundStyle(.secondary)
                 actionRow("Review peer changes", detail: "Choose incoming changes before applying them to this Mac.", button: "Review…", action: .reviewChanges)
                     .disabled(!presentation.canChangeSettings)
             }
@@ -130,7 +130,7 @@ struct KeepSettingsView: View {
                 }
             }
             settingsGroup("BACKUP & RESTORE") {
-                actionRow("Back up this Mac", detail: "Runs every \(presentation.settings.backupIntervalMinutes) minutes. Operational data runs daily. Keep saves up to seven changed days per archive.",
+                actionRow("Back up this Mac", detail: "Keep checks both archives daily and saves the last seven days with changes. Back Up Now checks both immediately.",
                           button: presentation.isBackingUp ? "Saving…" : "Back Up Now", action: .backUp)
                     .disabled(!presentation.canChangeSettings)
                 actionRow("Restore to this Mac", detail: "Review a backup and select what to restore. A safety snapshot is saved before replacing local files.",
@@ -150,7 +150,7 @@ struct KeepSettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.categoryName)
                                 if backup {
-                                    Text(presentation.settings.isDaily(item) ? "Daily archive" : "Core archive")
+                                    Text(presentation.settings.usesOperationalArchive(item) ? "Operational archive" : "Core archive")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -174,7 +174,7 @@ struct KeepSettingsView: View {
             actionRow("Move automations", detail: "Choose individual jobs and their destination Mac. The source saves a safety snapshot, then removes the moved jobs.",
                       button: "Manage…", action: .manageAutomations).disabled(!presentation.canChangeSettings)
             Divider()
-            Text("Incoming moves install before the next backup. You can also review and install them from Manage Automations.")
+            Text("Incoming moves install at the next sync check. You can also review and install them from Manage Automations.")
                 .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
             Text("Automations are excluded from automatic peer sync so the same scheduled job does not run on multiple Macs.")
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -212,7 +212,7 @@ struct KeepSettingsView: View {
                           button: "Check for Updates…", action: .checkForUpdates)
             }
             settingsGroup("DIAGNOSTICS") {
-                actionRow("Backup and sync log", detail: "See the phases and results of the latest backup run.", button: "Open Log", action: .backupLog)
+                actionRow("Backup and sync log", detail: "See the phases and results of the latest sync and backup check.", button: "Open Log", action: .backupLog)
                 actionRow("Repository pull log", detail: "See which repositories were updated or skipped.", button: "Open Log", action: .repositoryLog)
                 actionRow("Codex update log", detail: "See update checks and reasons an update was deferred.", button: "Open Log", action: .codexUpdateLog)
             }

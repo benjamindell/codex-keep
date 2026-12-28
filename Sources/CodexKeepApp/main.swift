@@ -149,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(
-            withTimeInterval: TimeInterval(max(settingsStore.settings.backupIntervalMinutes, 5) * 60),
+            withTimeInterval: BackupSettings.syncInterval,
             repeats: true
         ) { [weak self] _ in
             Task { @MainActor in
@@ -242,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 var issues = result?.manifest.warnings ?? []
                 if cloud.1 { issues.insert(cloud.0, at: 0) }
                 let stale = machines.filter { !$0.isCurrent && $0.isTrusted &&
-                    Date().timeIntervalSince($0.lastBackupAt ?? .distantPast) > Double(max(5, settings.backupIntervalMinutes) * 120) }
+                    Date().timeIntervalSince($0.lastBackupAt ?? .distantPast) > 2 * BackupSettings.syncInterval }
                 if !stale.isEmpty { issues.append("Waiting for a recent check-in from " + stale.map(\.name).joined(separator: ", ")) }
                 for machine in machines where !machine.isCurrent && machine.isTrusted && machine.awaitingGeneration {
                     issues.append("Waiting for the latest sync files from \(machine.name)")
@@ -850,7 +850,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task.detached {
             Self.resetBackupRunLog()
-            Self.logBackupPhase("Backup run started with Codex Keep \(Self.appVersionDescription())")
+            Self.logBackupPhase("Sync and backup check started with Codex Keep \(Self.appVersionDescription())")
             let result = Result {
                 try Self.runBackupAndPeerSync(settings: settings, forceDaily: forceDaily)
             }
@@ -1244,7 +1244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             logBackupPhase("No pending automation moves installed")
         }
-        logBackupPhase("Running local backup")
+        logBackupPhase(forceDaily ? "Syncing and checking both archives" : "Syncing and checking for daily backups")
         var backupResult = try backupService.runBackup(settings: workingSettings, forceDaily: forceDaily)
 
         logBackupPhase("Recording local sync state")
@@ -1254,7 +1254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         if settingsAfterLocalState != workingSettings {
             workingSettings = settingsAfterLocalState
-            logBackupPhase("Refreshing backup after local sync state changed")
+            logBackupPhase("Refreshing shared files after local sync state changed")
             backupResult = try backupService.runBackup(settings: workingSettings)
         }
 
@@ -1307,8 +1307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let health = CheckIn.uploadStatus(result: backupResult)
         logBackupPhase(health.0)
         for warning in backupResult.manifest.warnings { logBackupPhase(warning) }
-        logBackupPhase("Core archive \(backupResult.latestURL.lastPathComponent), operational archive \(backupResult.dailyURL?.lastPathComponent ?? "off"), \(backupResult.growthReviews.count) folders held for review")
-        logBackupPhase("Backup run finished")
+        logBackupPhase("Core archive \(backupResult.latestURL?.lastPathComponent ?? "unavailable"), operational archive \(backupResult.dailyURL?.lastPathComponent ?? "off"), \(backupResult.growthReviews.count) folders held for review")
+        logBackupPhase("Sync and backup check finished")
         return BackupAndPeerSyncResult(
             backupResult: backupResult,
             peerSyncResult: peerSyncResult,

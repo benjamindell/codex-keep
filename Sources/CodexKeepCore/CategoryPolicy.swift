@@ -46,7 +46,7 @@ public extension BackupSettings {
             ?? (item.syncsRepositoryDevFiles ? syncRepositoryDevFiles : item.syncByDefault)
     }
 
-    func isDaily(_ item: BackupItem) -> Bool {
+    func usesOperationalArchive(_ item: BackupItem) -> Bool {
         !syncs(item) && !item.syncByDefault &&
             (item.id.hasPrefix("codex-markdown-") || item.id == "codex-visualizations")
     }

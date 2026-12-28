@@ -27,8 +27,7 @@ struct MenuPanel: View {
                         Button(action: openSettings) {
                             MachineCard(machine: machine,
                                         activity: machine.isCurrent && presentation.isBusy ? presentation.status : nil,
-                                        cloudStatus: presentation.cloudStatus,
-                                        backupIntervalMinutes: presentation.settings.backupIntervalMinutes)
+                                        cloudStatus: presentation.cloudStatus)
                         }.buttonStyle(.plain).help("Manage machines and sync")
                     }
                     if let error = presentation.error {
