@@ -1,7 +1,7 @@
-# Codex Keep 0.2.5
+# Codex Keep 0.2.6
 
-Codex Keep can now help iCloud notice stalled sync files on macOS 26 or later.
+Codex Keep can now restart iCloud Drive on this Mac when a server rejection blocks sync on macOS 26 or later.
 
-- After 30 minutes of idle checks with error 4355, Keep refreshes a verified file’s timestamp without moving it. If needed, it can refresh the folder once too.
-- Keep sends fewer repeat check-ins while iCloud catches up.
-- Expand Delayed uploads in the menu to see what still needs attention.
+- Keep waits for two hours without progress and respects Apple’s retry delay.
+- It checks for ongoing work and limits restarts to once every 12 hours per Mac.
+- Open Settings → General to see the latest recovery result or turn off automatic recovery.

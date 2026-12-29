@@ -3,16 +3,16 @@
     <channel>
         <title>Codex Keep</title>
         <item>
-            <title>0.2.5</title>
-            <pubDate>Mon, 28 Dec 2026 21:15:38 +0000</pubDate>
+            <title>0.2.6</title>
+            <pubDate>Tue, 29 Dec 2026 07:24:55 -0000</pubDate>
             <link>https://codexkeep.app</link>
             <sparkle:fullReleaseNotesLink>https://codexkeep.app/Codex-Keep.md</sparkle:fullReleaseNotesLink>
-            <sparkle:version>66</sparkle:version>
-            <sparkle:shortVersionString>0.2.5</sparkle:shortVersionString>
+            <sparkle:version>67</sparkle:version>
+            <sparkle:shortVersionString>0.2.6</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <sparkle:releaseNotesLink>https://codexkeep.app/Codex-Keep.md</sparkle:releaseNotesLink>
-            <enclosure url="https://codexkeep.app/downloads/Codex-Keep.zip" length="1891171" type="application/octet-stream" sparkle:edSignature="HPvoKlIg8YFMmeq3l0ZNoxM2ShVzIZHdmfkbPv8QKGx/MhB8TsmR29GyU0z2kpnC4qJl5Cpwan9Dgc1KJOpLAA==" />
+            <enclosure url="https://codexkeep.app/downloads/Codex-Keep.zip" length="1940129" type="application/octet-stream" sparkle:edSignature="lnpCvv3O4DIk+se+gcpikfh4wrRrXnAVZnATGn0Nf5kyRKT6RJ0KkOxreDq7EP/uPh6+82qmu7ewO6u13LUMCg==" />
         </item>
     </channel>
 </rss>
