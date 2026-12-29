@@ -1315,6 +1315,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let health = try CheckIn.uploadStatus(settings: workingSettings, result: backupResult, update: true, retry: retry)
             logBackupPhase(health.summary)
             for file in health.files { logBackupPhase("\(file.id) · \(file.description)") }
+            if retry == nil {
+                do {
+                    if let message = try CloudRecovery.check(settings: workingSettings, report: health, result: backupResult) {
+                        logBackupPhase(message)
+                    }
+                } catch {
+                    logBackupPhase("iCloud recovery check failed. \(error.localizedDescription)")
+                }
+            }
         } catch {
             backupResult.manifest.warnings.append("iCloud upload check failed. \(error.localizedDescription)")
         }

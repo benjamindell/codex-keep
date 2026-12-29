@@ -2,6 +2,7 @@ import CodexKeepCore
 import SwiftUI
 
 struct KeepSettingsView: View {
+    @AppStorage(CloudRecovery.preference) private var recoverICloud = true
     @ObservedObject var presentation: KeepPresentation
     let perform: (KeepAction) -> Void
     let setTrustedMachines: (Set<String>) -> Void
@@ -210,6 +211,17 @@ struct KeepSettingsView: View {
                                value: presentation.launchAtLogin, action: .launchAtLogin)
                 actionRow("Codex Keep \(presentation.version)", detail: "Automatic update checks are enabled. Check for the latest release now.",
                           button: "Check for Updates…", action: .checkForUpdates)
+            }
+            if #available(macOS 26, *) {
+                settingsGroup("ICLOUD DRIVE") {
+                    Toggle("Automatically recover stalled iCloud sync", isOn: $recoverICloud)
+                        .disabled(!presentation.canChangeSettings)
+                    Text("After two hours without progress and after Apple’s retry delay, Keep can restart the iCloud Drive service for all folders on this Mac. Limited to once every 12 hours.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let result = CloudRecovery.lastResult {
+                        Text(result).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             settingsGroup("DIAGNOSTICS") {
                 actionRow("Backup and sync log", detail: "See the phases and results of the latest sync and backup check.", button: "Open Log", action: .backupLog)
