@@ -37,6 +37,10 @@ struct RecoveryLedger: Codable, Equatable {
                            now: Date, uptime: TimeInterval) -> Bool {
         let gap = now.timeIntervalSince(observation?.last ?? now)
         let awake = uptime - (observation?.uptime ?? uptime)
+        guard stall.upload != true || !demand.paths.isEmpty else {
+            observation = nil
+            return false
+        }
         guard var old = observation, old.pid == service.pid, old.stall == stall, old.demand == demand.fingerprint,
               gap >= 0, gap <= 2 * BackupSettings.syncInterval, awake >= 0, abs(awake - gap) < 5 else {
             observation = Observation(stall: stall, pid: service.pid, demand: demand.fingerprint,

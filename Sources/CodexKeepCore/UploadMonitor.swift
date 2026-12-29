@@ -81,7 +81,7 @@ struct UploadProbe {
         let local = idle && SyncFileReadiness.isMaterialized(url)
         return Reading(state: state, version: version, canMove: local && state == .waiting,
                        canRefresh: local && unavailable,
-                       // A blocked sync-down can leave isUploading set alongside error 4355.
+                       // A server rejection can leave isUploading set alongside error 4355.
                        canRecoverService: paused == false && v.ubiquitousItemHasUnresolvedConflicts == false
                            && v.ubiquitousItemIsDownloading == false && v.ubiquitousItemIsUploaded == false
                            && v.ubiquitousItemDownloadingStatus == .current && (unavailable || state == .waiting))

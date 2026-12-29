@@ -8,7 +8,7 @@ struct CloudRecoveryTests {
         + network: online
         + items: client:1.2 million (1174912), server: 1.2 million (1174769)
         + sync: \u{1b}[32m[sync-up waiting for sync down]\u{1b}[0m [scheduling: <deadline sync: suspended (1)>]
-          operation: 0xabc (7424826D) sync-down/com.apple.CloudDocs executing duration:14m last-error:<CKError 0xabc: "Server Rejected Request" (15/2039); op = XYZ; uuid = 40B500EC-1F53-4941-9CEC-17E6734F8C2D; Retry after 4123.0 seconds; container ID = "com.apple.clouddocs"> sub {
+          operation: 0xabc (7424826D) sync-down/com.apple.CloudDocs executing duration:14m last-error:<CKError 0xabc: "Server Rejected Request" (15/2039); op = ABC; uuid = 40B500EC-1F53-4941-9CEC-17E6734F8C2D; Retry after 4123.0 seconds; container ID = "com.apple.clouddocs"> sub {
     """
     private let bird = CloudDiagnostics.Service(pid: 425, age: 50000)
     private let pending = RecoveryDemand(fingerprint: "same", paths: ["Exchange/CheckIn.json"], peer: nil)
@@ -25,6 +25,61 @@ struct CloudRecoveryTests {
         #expect(CloudStall.parse(failed + "\n <CKFetchRecordZoneChangesOperation: 0xabc last-error: (null):0 executing>,") == nil)
         #expect(CloudStall.parse(failed + "\n Retry after 8000 seconds") == nil)
         #expect(CloudStall.parse(String(failed.prefix(while: { $0 != "<" }))) == nil)
+    }
+
+    private var upload: String {
+        failed.replacingOccurrences(of: "sync-up waiting for sync down", with: "sync-up running")
+            .replacingOccurrences(of: "sync-down/", with: "sync-up/")
+            + "\n <CKModifyRecordsOperation: 0xabc ABC last-error: CKErrorDomain:15 finished>,\n }"
+    }
+
+    @Test func uploadNeedsFinishedRejectedWriteAndLocalDemand() throws {
+        let stall = try #require(CloudStall.parse(upload))
+        #expect(stall.upload == true)
+        for (before, after) in [("sync-up running", "sync-down running"), ("suspended", "idle"),
+                                ("finished", "executing"), ("ABC last-error", "DEF last-error"),
+                                ("Domain:15", "Domain:2"), ("sync-up/", "sync-down/")] {
+            #expect(CloudStall.parse(upload.replacingOccurrences(of: before, with: after)) == nil)
+        }
+        #expect(CloudStall.parse(upload + "\n download/com.apple.CloudDocs executing duration:2s") == nil)
+        #expect(CloudStall.parse(upload + "\n Retry after 10000 seconds") == nil)
+        var ledger = observations(stall)
+        let now = start.addingTimeInterval(7200)
+        let ready = ledger.eligible(stall, service: bird, demand: pending, now: now, uptime: 7200)
+        #expect(ready)
+        let peerOnly = RecoveryDemand(fingerprint: pending.fingerprint, paths: [], peer: start)
+        let missing = ledger.eligible(stall, service: bird, demand: peerOnly, now: now, uptime: 7200)
+        #expect(!missing)
+        #expect(ledger.observation == nil)
+    }
+
+    @Test func simultaneousDocumentRejectionHonoursBothDelays() throws {
+        let document = """
+        com.apple.CloudDocs: 0xabc (12FF) upload/com.apple.CloudDocs records-left:1 progress:0.0% size:1 KB executing duration:1h last-error:<CKError 0xabc: "Partial Failure" (2/1011); uuid = 42B500EC-1F53-4941-9CEC-17E6734F8C2D; partial errors: {
+          documentContent/example = <CKError 0xabc: "Server Rejected Request" (15/2039); op = DEF; uuid = 42B500EC-1F53-4941-9CEC-17E6734F8C2D; Retry after 8000.0 seconds>
+        }> sub {
+          <CKModifyRecordsOperation: 0xabc DEF last-error: CKErrorDomain:2 finished>,
+        }
+        """
+        let dump = document + "\n" + upload.replacingOccurrences(of: "[sync-up running]", with: "[sync-up running] [sync-down waiting to be scheduled]")
+        let stall = try #require(CloudStall.parse(dump))
+        #expect(stall.retry == 8000)
+        #expect(CloudStall.parse(dump.replacingOccurrences(of: "8000", with: "3000"))?.retry == 4123)
+        for (before, after) in [("0.0%", "2.0%"), ("records-left:1", "records-left:2"),
+                                ("Domain:2 finished", "Domain:2 executing"), ("DEF last-error", "ABC last-error")] {
+            #expect(CloudStall.parse(dump.replacingOccurrences(of: before, with: after)) == nil)
+        }
+        var ledger = observations(stall)
+        let tooEarly = ledger.eligible(stall, service: bird, demand: pending, now: start.addingTimeInterval(7200), uptime: 7200)
+        #expect(!tooEarly)
+        for (before, after) in [("42B500EC", "43B500EC"), ("4123", "4500")] {
+            var copy = ledger
+            let changed = try #require(CloudStall.parse(dump.replacingOccurrences(of: before, with: after)))
+            let later = start.addingTimeInterval(7500)
+            let reset = copy.eligible(changed, service: bird, demand: pending, now: later, uptime: 7500)
+            #expect(!reset)
+            #expect(copy.observation?.start == later)
+        }
     }
 
     private func observations(_ stall: CloudStall) -> RecoveryLedger {
