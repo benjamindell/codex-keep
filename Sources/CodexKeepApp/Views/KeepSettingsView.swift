@@ -216,7 +216,7 @@ struct KeepSettingsView: View {
                 settingsGroup("ICLOUD DRIVE") {
                     Toggle("Automatically recover stalled iCloud sync", isOn: $recoverICloud)
                         .disabled(!presentation.canChangeSettings)
-                    Text("After two hours without progress and after Apple’s retry delay, Keep can restart the iCloud Drive service for all folders on this Mac. Limited to once every 12 hours.")
+                    Text("If Apple rejects a sync request, Keep waits for two hours without sync progress and respects Apple’s retry delay. Local indexing and deletion cleanup don’t reset the timer. A restart affects all iCloud Drive folders on this Mac and is limited to once every 12 hours.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let result = CloudRecovery.lastResult {
                         Text(result).font(.caption).fixedSize(horizontal: false, vertical: true)

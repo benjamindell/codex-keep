@@ -76,7 +76,7 @@ struct RecoveryLedger: Codable, Equatable {
         attempt = a
     }
 
-    // Reserve the slot before signalling launchd, even if Keep quits or the signal fails.
+    // Reserve the slot before signalling bird, even if Keep quits or the signal fails.
     mutating func perform(now: Date, service: CloudDiagnostics.Service, demand: RecoveryDemand,
                           save: (Self) throws -> Void, restart: (Int32) -> Bool) throws {
         observation = nil
@@ -177,7 +177,7 @@ public enum CloudRecovery {
             return try finish(nil)
         }
         guard state.eligible(failure, service: service, demand: demand, now: now, uptime: uptime) else {
-            return try finish("iCloud server rejection · waiting for retry, inactivity and restart limits")
+            return try finish("iCloud server rejection · waiting for sync progress, Apple’s retry delay and restart limits")
         }
         let fresh = try CheckIn.uploadStatus(settings: settings, result: result)
         guard enabled, probe.online(), Self.demand(machine: machine, files: fresh.files, peer: latestPeer(),

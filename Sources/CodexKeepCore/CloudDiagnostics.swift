@@ -8,14 +8,41 @@ struct CloudStall: Codable, Equatable {
     let checkpoint: String
     let retry: TimeInterval
     // Optional so a ledger from 0.2.6 (download stalls only) retains its cooldown.
-    var upload: Bool?
+    let upload: Bool?
 
-    private static func rejection(_ line: String) -> (request: Substring, uuid: Substring, delay: Double)? {
-        guard line.contains(#""Server Rejected Request" (15/2039)"#),
-              let attempt = line.firstMatch(of: /op = ([A-Fa-f0-9]+); uuid = ([a-fA-F0-9-]+); Retry after ([0-9]+(?:\.[0-9]+)?) seconds/),
+    init(operation: String, checkpoint: String, retry: TimeInterval, upload: Bool? = nil) {
+        self.operation = operation
+        self.checkpoint = checkpoint
+        self.retry = retry
+        self.upload = upload
+    }
+
+    private struct Rejection {
+        let request: Substring
+        let uuid: Substring
+        let delay: Double
+        let code: Int
+    }
+
+    // A partial failure is only actionable if the rejected record belongs to
+    // this exact parent. Never borrow a retry delay from another operation.
+    private static func rejection(_ op: String, lines: [String]) -> Rejection? {
+        guard op.contains("last-error:<CKError") else { return nil }
+        let partial = op.contains(#""Partial Failure" (2/1011)"#)
+        let line: String
+        if partial {
+            guard op.hasSuffix("partial errors: {"), let index = lines.firstIndex(of: op),
+                  index + 2 < lines.count, lines[index + 2] == "}> sub {" else { return nil }
+            line = lines[index + 1]
+            guard line.contains("<CKError") else { return nil }
+        } else {
+            line = op
+        }
+        guard let attempt = line.firstMatch(of: /"Server Rejected Request" \(15\/2039\); op = ([A-Fa-f0-9]+); uuid = ([a-fA-F0-9-]+); Retry after ([0-9]+(?:\.[0-9]+)?) seconds/),
               UUID(uuidString: String(attempt.2)) != nil,
+              op.contains("uuid = \(attempt.2);"),
               let seconds = Double(attempt.3), seconds.isFinite else { return nil }
-        return (attempt.1, attempt.2, seconds)
+        return Rejection(request: attempt.1, uuid: attempt.2, delay: seconds, code: partial ? 2 : 15)
     }
 
     static func parse(_ dump: String) -> Self? {
@@ -26,35 +53,37 @@ struct CloudStall: Codable, Equatable {
             return matches.count == 1 ? matches.first : nil
         }
         guard unique("+ network:") == "+ network: online",
-              let last = unique("last-sync:")?.prefix(55), last.contains("nextRank:"),
-              let items = unique("+ items:"), items.contains("client:"), items.contains("server:"),
+              let last = unique("last-sync:")?.firstMatch(of: /^last-sync:(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) nextRank:\d+/),
+              let server = unique("+ items:")?.firstMatch(of: /client:.*\(\d+\),\s+server:.*\((\d+)\)/),
               let sync = unique("+ sync:"),
               let op = unique("operation:"),
               let id = op.firstMatch(of: /\(([A-Fa-f0-9]+)\) sync-(up|down)\/com\.apple\.CloudDocs executing\s/),
-              op.contains("last-error:<CKError"), let failure = rejection(op)
+              let failure = rejection(op, lines: lines)
         else { return nil }
         let retries = lines.filter { $0.localizedCaseInsensitiveContains("retry after") }
+        guard retries.allSatisfy({ $0.matches(of: /Retry after/).count == 1 }) else { return nil }
         let children = lines.filter { $0.hasPrefix("<CK") }
         let executing = lines.filter { $0.contains(" executing ") }
-        var stall = Self(operation: "\(id.1)-\(failure.uuid)", checkpoint: "\(last) \(items)", retry: failure.delay)
-        if id.2 == "down" {
-            guard sync.contains("[sync-up waiting for sync down]"), retries.count == 1,
-                  executing == [op], children.allSatisfy({ $0.contains(" finished>") }) else { return nil }
-            return stall
+        // Local indexing and removal of old folders change the client count
+        // and rank even while the same rejected CloudKit request is waiting.
+        let checkpoint = "\(last.1) \(server.1)"
+        let uploading = id.2 == "up"
+        let operation = "\(id.2)-\(id.1)-\(failure.request)-\(failure.uuid)"
+        func finished(_ failure: Rejection, write: Bool) -> Bool {
+            let type = write ? "CKModifyRecordsOperation" : "CKFetchRecordZoneChangesOperation"
+            return children.contains { $0.hasPrefix("<\(type): ")
+                && $0.hasSuffix(" \(failure.request) last-error: CKErrorDomain:\(failure.code) finished>,") }
         }
-
-        // The parent remains 'executing' during backoff. Only the matching,
-        // finished CloudKit write is safe to treat as idle.
-        func finished(_ request: Substring, code: Int) -> Bool {
-            children.contains { $0.hasPrefix("<CKModifyRecordsOperation: ")
-                && $0.hasSuffix(" \(request) last-error: CKErrorDomain:\(code) finished>,") }
+        if uploading {
+            guard sync.wholeMatch(of: /\+ sync:\s+\[sync-up running\](?: \[sync-down waiting to be scheduled\])? \[scheduling: <deadline sync: suspended \(1\)>\]/) != nil else { return nil }
+        } else {
+            guard failure.code == 15,
+                  sync.wholeMatch(of: /\+ sync:\s+\[sync-up waiting for sync down\] \[scheduling: <deadline sync: suspended \(1\)>\]/) != nil else { return nil }
         }
-        guard sync.wholeMatch(of: /\+ sync:\s+\[sync-up running\](?: \[sync-down waiting to be scheduled\])? \[scheduling: <deadline sync: suspended \(1\)>\]/) != nil,
-              finished(failure.request, code: 15), children.count == retries.count,
-              executing.count == retries.count else { return nil }
+        guard finished(failure, write: uploading), children.count == retries.count,
+              executing.count == retries.count, lines.allSatisfy({ !$0.contains(" executing>") }) else { return nil }
         if retries.count == 1 {
-            stall.upload = true
-            return stall
+            return Self(operation: operation, checkpoint: checkpoint, retry: failure.delay, upload: uploading)
         }
 
         // CloudDocs can separately report a single rejected document upload.
@@ -62,12 +91,10 @@ struct CloudStall: Codable, Equatable {
         guard retries.count == 2, let file = executing.first(where: { $0 != op }),
               file.hasPrefix("com.apple.CloudDocs: "),
               let fileID = file.firstMatch(of: /\(([A-Fa-f0-9]+)\) upload\/com\.apple\.CloudDocs records-left:1 progress:0\.0%\s/),
-              file.contains(#""Partial Failure" (2/1011)"#),
-              let detail = unique("documentContent/"), let extra = rejection(detail),
-              file.contains("uuid = \(extra.uuid);"), finished(extra.request, code: 2),
-              extra.uuid != failure.uuid else { return nil }
-        return Self(operation: "\(stall.operation)-\(fileID.1)-\(extra.uuid)",
-                    checkpoint: "\(stall.checkpoint) \(failure.delay) \(extra.delay)",
+              let extra = rejection(file, lines: lines), extra.code == 2, finished(extra, write: true),
+              extra.uuid != failure.uuid, extra.request != failure.request else { return nil }
+        return Self(operation: "\(operation)-\(fileID.1)-\(extra.request)-\(extra.uuid)",
+                    checkpoint: "\(checkpoint) \(failure.delay) \(extra.delay)",
                     retry: max(failure.delay, extra.delay), upload: true)
     }
 }
@@ -119,16 +146,38 @@ enum CloudDiagnostics {
         return CloudStall.parse(dump)
     }
 
-    // Overlap adjacent five-minute observations. A failed or overfull log
-    // query also vetoes recovery. Silence alone can never trigger a restart.
-    static func quiet() -> Bool {
-        let predicate = #"""
+    // Filter known local housekeeping at source so thousands of deletion
+    // jobs cannot overflow the log buffer. Keep transfers, user requests,
+    // server changes and unfamiliar successful jobs as vetoes. An FS read
+    // followed by a local handoff to FP can succeed with CloudKit blocked.
+    private static let localHandoff = #"""
+        (eventMessage CONTAINS "jobCompleted(fp("
+         AND (eventMessage CONTAINS " create-item(propagated:<docID(" OR eventMessage CONTAINS " update-item(propagated:<docID(")
+         AND eventMessage CONTAINS "why:itemChangedRemotely|contentUpdate sched:")
+        OR (eventMessage CONTAINS "jobCompleted(fs(" AND eventMessage CONTAINS " fetch-content(docID("
+            AND eventMessage CONTAINS "why:itemChangedRemotely sched:")
+        """#
+
+    private static let housekeeping = #"""
+        (eventMessage CONTAINS "jobCompleted(fp(" AND eventMessage CONTAINS " fetch-event-stream(.root) why: sched:")
+        OR (eventMessage CONTAINS " update-item(" AND eventMessage CONTAINS "why:itemChangedRemotely sched:")
+        OR eventMessage CONTAINS " fetch-metadata(" OR eventMessage CONTAINS " delete-item("
+        OR eventMessage CONTAINS " delete-folder-if-empty(" OR eventMessage CONTAINS " deletion-acked("
+        OR eventMessage CONTAINS " mark-parent-deleted("
+        OR (eventMessage CONTAINS " resnapshot-children(" AND eventMessage CONTAINS "folderDeletedInTree")
+        """#
+
+    static let progressPredicate = #"""
         (process == "bird" AND (eventMessage CONTAINS "record was" OR eventMessage CONTAINS "transferred"))
         OR (process == "fileproviderd" AND category BEGINSWITH "com.apple.CloudDocs.iCloudDriveFileProvider"
-            AND ((eventMessage CONTAINS "jobCompleted(" AND eventMessage CONTAINS "✅")
-                 OR eventMessage CONTAINS "delete:ready"))
+            AND eventMessage CONTAINS "jobCompleted(" AND eventMessage CONTAINS "✅"
+            AND (eventMessage CONTAINS "userRequest" OR
+                (NOT (\#(localHandoff)) AND (eventMessage CONTAINS "contentUpdate" OR NOT (\#(housekeeping))))))
         """#
-        guard let log = output("/usr/bin/log", ["show", "--last", "12m", "--info", "--style", "compact", "--predicate", predicate])
+
+    // Overlap adjacent five-minute observations. Failed or overfull queries veto recovery.
+    static func quiet() -> Bool {
+        guard let log = output("/usr/bin/log", ["show", "--last", "12m", "--info", "--style", "compact", "--predicate", progressPredicate])
         else { return false }
         let rows = log.split(separator: "\n")
         return rows.count == 1 && rows[0].hasPrefix("Timestamp")
@@ -155,7 +204,14 @@ enum CloudDiagnostics {
     }
 
     static func restart(_ expected: Int32) -> Bool {
-        guard bird()?.pid == expected else { return false }
-        return output("/bin/launchctl", ["kill", "SIGTERM", service]) != nil
+        // launchctl can inspect this protected job but may refuse to signal it.
+        // Recheck the current user's exact executable and PID immediately before SIGTERM.
+        return signalService(expected, current: bird(), send: Darwin.kill)
+    }
+
+    static func signalService(_ expected: Int32, current: Service?, send: (Int32, Int32) -> Int32) -> Bool {
+        guard expected > 1, let current, current.pid == expected,
+              current.age >= RecoveryLedger.cooldown else { return false }
+        return send(expected, SIGTERM) == 0
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import CodexKeepCore
 
@@ -9,6 +10,8 @@ struct CloudRecoveryTests {
         + items: client:1.2 million (1174912), server: 1.2 million (1174769)
         + sync: \u{1b}[32m[sync-up waiting for sync down]\u{1b}[0m [scheduling: <deadline sync: suspended (1)>]
           operation: 0xabc (7424826D) sync-down/com.apple.CloudDocs executing duration:14m last-error:<CKError 0xabc: "Server Rejected Request" (15/2039); op = ABC; uuid = 40B500EC-1F53-4941-9CEC-17E6734F8C2D; Retry after 4123.0 seconds; container ID = "com.apple.clouddocs"> sub {
+            <CKFetchRecordZoneChangesOperation: 0xabc ABC last-error: CKErrorDomain:15 finished>,
+          }
     """
     private let bird = CloudDiagnostics.Service(pid: 425, age: 50000)
     private let pending = RecoveryDemand(fingerprint: "same", paths: ["Exchange/CheckIn.json"], peer: nil)
@@ -30,7 +33,82 @@ struct CloudRecoveryTests {
     private var upload: String {
         failed.replacingOccurrences(of: "sync-up waiting for sync down", with: "sync-up running")
             .replacingOccurrences(of: "sync-down/", with: "sync-up/")
-            + "\n <CKModifyRecordsOperation: 0xabc ABC last-error: CKErrorDomain:15 finished>,\n }"
+            .replacingOccurrences(of: "CKFetchRecordZoneChangesOperation", with: "CKModifyRecordsOperation")
+    }
+
+    private var partialUpload: String {
+        upload.replacingOccurrences(of: #"0xabc: "Server Rejected Request""#, with: """
+        0xabc: "Partial Failure" (2/1011); "Failed to modify some records"; uuid = 40B500EC-1F53-4941-9CEC-17E6734F8C2D; container ID = "com.apple.clouddocs"; partial errors: {
+            document/example = <CKError 0xdef: "Server Rejected Request"
+        """).replacingOccurrences(of: #"; container ID = "com.apple.clouddocs"> sub {"#, with: ">\n}> sub {")
+            .replacingOccurrences(of: "Domain:15", with: "Domain:2")
+    }
+
+    @Test func partialWriteNeedsOneLinkedRejectionAndFinishedChild() throws {
+        let stall = try #require(CloudStall.parse(partialUpload))
+        #expect(stall.retry == 4123 && stall.upload == true)
+        for (before, after) in [("40B500EC-1F53-4941-9CEC-17E6734F8C2D; container", "41B500EC-1F53-4941-9CEC-17E6734F8C2D; container"),
+                                ("finished", "executing"), ("15/2039", "15/1234"), ("Domain:2", "Domain:15"),
+                                ("}> sub {", "another error\n}> sub {"), ("ABC last-error:", "AAA last-error:"),
+                                ("4123.0 seconds", "4123.0 seconds; Retry after 8200 seconds")] {
+            #expect(CloudStall.parse(partialUpload.replacingOccurrences(of: before, with: after)) == nil)
+        }
+        let housekeeping = partialUpload.replacingOccurrences(of: "1174912", with: "1174800")
+            .replacingOccurrences(of: "4728125", with: "4728145")
+        #expect(CloudStall.parse(housekeeping) == stall)
+        for (before, after) in [("1174769", "1174768"), ("01:42:27", "01:43:27")] {
+            let advanced = try #require(CloudStall.parse(partialUpload.replacingOccurrences(of: before, with: after)))
+            #expect(advanced != stall)
+        }
+    }
+
+    @Test func ignoreOnlyLocalHousekeepingWhileWatchingForTransfers() {
+        let predicate = NSPredicate(format: CloudDiagnostics.progressPredicate)
+        func progress(_ job: String, side: String = "fp") -> Bool {
+            predicate.evaluate(with: ["process": "fileproviderd",
+                "category": "com.apple.CloudDocs.iCloudDriveFileProvider/abc",
+                "eventMessage": "trigger: jobCompleted(\(side)(<FP1 ✅  \(job) sched:utility>))"])
+        }
+        for job in ["fetch-metadata(f1) why:itemChangedInTree", "delete-item(f1) why:itemChangedRemotely",
+                    "mark-parent-deleted(f1)", "resnapshot-children(f1) why:folderDeletedInTree",
+                    "update-item(f1) why:itemChangedRemotely", "fetch-event-stream(.root) why:"] {
+            #expect(!progress(job))
+        }
+        for job in ["fetch-content(f1)", "upload(f1)", "unknown(f1)", "fetch-metadata(f1) why:userRequest",
+                    "update-item(f1) why:itemChangedRemotely|contentUpdate", "resnapshot-children(f1) why:other"] {
+            #expect(progress(job))
+        }
+        let read = "fetch-content(docID(22)) why:itemChangedRemotely"
+        let handoff = "create-item(propagated:<docID(22)>) why:itemChangedRemotely|contentUpdate"
+        #expect(!progress(read, side: "fs"))
+        #expect(progress(read, side: "fp"))
+        #expect(!progress(handoff, side: "fp"))
+        #expect(!progress(handoff.replacingOccurrences(of: "create-item", with: "update-item")))
+        #expect(progress(handoff.replacingOccurrences(of: "docID", with: "fileID")))
+        #expect(progress(handoff, side: "fs"))
+        for message in ["record was deleted", "transferred"] {
+            #expect(predicate.evaluate(with: ["process": "bird", "eventMessage": message]))
+        }
+    }
+
+    @Test func signalOnlyVerifiedUnchangedServiceAndReportPermissionFailure() {
+        var signals: [Int32] = []
+        func send(_ pid: Int32, _ signal: Int32) -> Int32 {
+            #expect(signal == SIGTERM)
+            signals.append(pid)
+            return -1
+        }
+        for service: CloudDiagnostics.Service? in [nil, .init(pid: 426, age: 50000), .init(pid: 425, age: 43199)] {
+            #expect(!CloudDiagnostics.signalService(425, current: service, send: send))
+        }
+        for invalid: Int32 in [-1, 0, 1] {
+            let result = CloudDiagnostics.signalService(invalid, current: .init(pid: invalid, age: 50000), send: send)
+            #expect(result == false)
+        }
+        #expect(signals.isEmpty)
+        #expect(!CloudDiagnostics.signalService(425, current: bird, send: send))
+        #expect(signals == [425])
+        #expect(CloudDiagnostics.signalService(425, current: bird, send: { _, _ in 0 }))
     }
 
     @Test func uploadNeedsFinishedRejectedWriteAndLocalDemand() throws {
@@ -64,6 +142,10 @@ struct CloudRecoveryTests {
         let dump = document + "\n" + upload.replacingOccurrences(of: "[sync-up running]", with: "[sync-up running] [sync-down waiting to be scheduled]")
         let stall = try #require(CloudStall.parse(dump))
         #expect(stall.retry == 8000)
+        for parent in [partialUpload, failed] {
+            let combined = try #require(CloudStall.parse(document + "\n" + parent))
+            #expect(combined.retry == 8000 && combined.upload == true)
+        }
         #expect(CloudStall.parse(dump.replacingOccurrences(of: "8000", with: "3000"))?.retry == 4123)
         for (before, after) in [("0.0%", "2.0%"), ("records-left:1", "records-left:2"),
                                 ("Domain:2 finished", "Domain:2 executing"), ("DEF last-error", "ABC last-error")] {
