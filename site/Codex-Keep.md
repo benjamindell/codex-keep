@@ -1,7 +1,7 @@
-# Codex Keep 0.2.7
+# Codex Keep 0.2.8
 
-Codex Keep can now recover stalled iCloud uploads when Apple rejects a write.
+Codex Keep can now detect a stalled iCloud sync while your Mac is still indexing files and cleaning up old deletions.
 
-- Keep waits for two hours without activity and honours the longest retry delay Apple reports.
-- It checks for ongoing file and deletion work before restarting iCloud Drive.
-- A missed check-in alone won’t trigger upload recovery. Restarts are limited to one per Mac every 12 hours.
+- Keep recognises more cases where Apple rejects an upload or download.
+- It checks the iCloud Drive process directly before requesting a restart.
+- Recovery still waits for two hours without sync progress, respects Apple’s retry delay and allows one restart per Mac every 12 hours.
