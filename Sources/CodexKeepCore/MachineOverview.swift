@@ -46,7 +46,7 @@ public struct MachineOverviewService: Sendable {
             if $1 == currentMachineName { return false }
             return $0.localizedStandardCompare($1) == .orderedAscending
         }.map { name in
-            let folder = root.appendingPathComponent(name)
+            let folder = settings.exchangeRoot.appendingPathComponent(name)
             let check = CheckIn.read(folder)
             let manifest = newestLocalManifest(in: folder, machineName: name)
             var machine = MachineOverview(

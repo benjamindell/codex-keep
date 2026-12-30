@@ -157,7 +157,8 @@ public enum CloudRecovery {
         var state = old
         let machine = root.appendingPathComponent(Machine.currentName())
         func latestPeer() -> Date? {
-            settings.trustedMachineNames.compactMap { CheckIn.read(root.appendingPathComponent($0))?.checked }.max()
+            guard settings.directSync == nil else { return nil }
+            return settings.trustedMachineNames.compactMap { CheckIn.read(root.appendingPathComponent($0))?.checked }.max()
         }
         let now = Date(), peer = latestPeer()
         if old.attempt?.resolved == false {

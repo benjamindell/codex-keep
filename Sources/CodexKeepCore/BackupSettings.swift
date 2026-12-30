@@ -4,6 +4,7 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     public static let syncIntervalMinutes = 5
     public static let syncInterval: TimeInterval = TimeInterval(syncIntervalMinutes * 60)
 
+    public var directSync: DirectPair?
     public var destinationRootPath: String
     public var enabledItemIDs: Set<String>
     public var removedMachineNames: Set<String>
@@ -39,7 +40,7 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case destinationRootPath
+        case directSync, destinationRootPath
         case enabledItemIDs
         case removedMachineNames
         case trustedMachineNames
@@ -53,6 +54,7 @@ public struct BackupSettings: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        directSync = try container.decodeIfPresent(DirectPair.self, forKey: .directSync)
         self.destinationRootPath = try container.decode(String.self, forKey: .destinationRootPath)
         self.enabledItemIDs = try container.decode(Set<String>.self, forKey: .enabledItemIDs)
         self.removedMachineNames = try container.decodeIfPresent(Set<String>.self, forKey: .removedMachineNames) ?? []

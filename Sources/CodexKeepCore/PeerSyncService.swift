@@ -217,18 +217,26 @@ public final class PeerSyncService {
         let localFiles = Dictionary(uniqueKeysWithValues: localManifest.files.map { ($0.backupRelativePath, $0) })
 
         return try peerNames.compactMap { peerName in
-            let machineURL = URL(fileURLWithPath: settings.destinationRootPath)
-                .standardizedFileURL
-                .appendingPathComponent(peerName, isDirectory: true)
+            let machineURL = settings.exchangeRoot.appendingPathComponent(peerName, isDirectory: true)
             let source: PeerManifestSource
-            do {
-                source = try peerManifestSource(at: machineURL, peerName: peerName)
-            } catch PeerSyncServiceError.missingPeerManifest {
-                diagnosticLog("Waiting for iCloud to make trusted peer \(peerName)'s manifest available")
-                return nil
-            } catch let PeerSyncServiceError.unreadablePeerManifest(path, reason) {
-                diagnosticLog("Trusted peer \(peerName)'s manifest is not readable yet at \(path): \(reason)")
-                return nil
+            if let pair = settings.directSync {
+                guard peerName == pair.peer, pair.allows(settings), let record = CheckIn.read(machineURL),
+                      record.generation == (record.generation as NSString).lastPathComponent,
+                      let current = SyncGenerationLayout.read(SyncGenerationLayout.generationsURL(in: machineURL)
+                        .appendingPathComponent(record.generation), machine: machineURL) else { return nil }
+                source = PeerManifestSource(sourceURL: SyncGenerationLayout.rootURL(in: machineURL),
+                    contentStoreURL: SyncGenerationLayout.blobsURL(in: machineURL),
+                    generationID: String(record.generation.dropLast(5)), manifest: current)
+            } else {
+                do {
+                    source = try peerManifestSource(at: machineURL, peerName: peerName)
+                } catch PeerSyncServiceError.missingPeerManifest {
+                    diagnosticLog("Waiting for iCloud to make trusted peer \(peerName)'s manifest available")
+                    return nil
+                } catch let PeerSyncServiceError.unreadablePeerManifest(path, reason) {
+                    diagnosticLog("Trusted peer \(peerName)'s manifest is not readable yet at \(path): \(reason)")
+                    return nil
+                }
             }
             let manifest = source.manifest
             guard manifest.machineName == peerName else { return nil }
@@ -413,7 +421,17 @@ public final class PeerSyncService {
                     case .incomingNew, .incomingChanged:
                         guard let sourceURL = prepared[item.id] else { continue }
 
-                        try replaceFile(from: sourceURL, to: URL(fileURLWithPath: item.targetPath))
+                        // An SSH round trip or an open review panel can outlive a local edit.
+                        let target = URL(fileURLWithPath: item.targetPath)
+                        if fileManager.fileExists(atPath: target.path) {
+                            let actual = try BackupService.sha256(for: target)
+                            guard actual == item.localSHA256 || actual == item.peerSHA256 else {
+                                throw PeerSyncServiceError.unableToSync("Local file changed during sync. Review \(item.backupRelativePath).")
+                            }
+                        } else if item.localSHA256 != nil {
+                            throw PeerSyncServiceError.unableToSync("Local file disappeared during sync. Review \(item.backupRelativePath).")
+                        }
+                        try replaceFile(from: sourceURL, to: target)
                         try verifyReplacement(
                             targetURL: URL(fileURLWithPath: item.targetPath),
                             expectedSHA256: item.peerSHA256,
@@ -931,9 +949,10 @@ public final class PeerSyncService {
             try fileManager.createDirectory(at: targetParentURL, withIntermediateDirectories: true)
             try fileManager.copyItem(at: sourceURL, to: stagingURL)
             if fileManager.fileExists(atPath: targetURL.path) {
-                try fileManager.removeItem(at: targetURL)
+                _ = try fileManager.replaceItemAt(targetURL, withItemAt: stagingURL)
+            } else {
+                try fileManager.moveItem(at: stagingURL, to: targetURL)
             }
-            try fileManager.moveItem(at: stagingURL, to: targetURL)
         } catch {
             if fileManager.fileExists(atPath: stagingURL.path) {
                 try? fileManager.removeItem(at: stagingURL)

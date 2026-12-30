@@ -105,6 +105,10 @@ struct KeepSettingsView: View {
                 }
             }
             settingsGroup("SYNC") {
+                if let pair = presentation.settings.directSync {
+                    Text("Direct sync with \(pair.peer) over Tailscale. Both Macs need to be online. Daily backups still use your backup folder.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 settingsToggle("Automatically sync trusted Macs",
                                detail: "Apply non-conflicting file creates and updates. Deletions and conflicts always need review.",
                                value: presentation.settings.automaticallySyncTrustedMachines, action: .autoSync)

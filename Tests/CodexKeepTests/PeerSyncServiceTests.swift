@@ -260,6 +260,19 @@ import Testing
     #expect(item.targetPath.hasSuffix("/Home/.aws/credentials"))
 }
 
+@Test func peerSyncPreservesAnEditMadeAfterPlanning() throws {
+    let fixture = try PeerSyncFixture()
+    defer { fixture.cleanUp() }
+    let plan = try #require(fixture.makePlans().first)
+    let item = try #require(plan.items.first { $0.backupRelativePath == "Codex/skills/shared/SKILL.md" })
+    let url = URL(fileURLWithPath: item.targetPath)
+    try Data("edited while waiting".utf8).write(to: url)
+    #expect(throws: PeerSyncServiceError.self) {
+        try PeerSyncService().apply(plans: [plan], selectedItemIDs: [item.id], settings: fixture.settings)
+    }
+    #expect(try String(contentsOf: url, encoding: .utf8) == "edited while waiting")
+}
+
 @Test func peerSyncSafetySnapshotToleratesDuplicateTargets() throws {
     let fixture = try PeerSyncFixture()
     defer { fixture.cleanUp() }

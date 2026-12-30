@@ -23,12 +23,13 @@ public struct CheckIn: Codable, Sendable {
         guard let generation = result.generationURL else { return }
         let record = Self(machine: result.manifest.machineName, checked: result.manifest.createdAt,
                           generation: generation.lastPathComponent, secondary: settings.secondaryMachineMode)
-        let root = URL(fileURLWithPath: settings.destinationRootPath)
+        let root = settings.exchangeRoot
         let machine = root.appendingPathComponent(record.machine)
         let file = url(machine)
         let state = FileManager.default.fileExists(atPath: file.path)
             ? UploadProbe.forDestination(machine)?.read(file).state : nil
         try publish(record, in: machine, state: state ?? .confirmed)
+        guard settings.directSync == nil else { return }
         for peer in settings.trustedMachineNames {
             SyncFileReadiness.request(url(root.appendingPathComponent(peer)))
         }
@@ -50,7 +51,7 @@ public struct CheckIn: Codable, Sendable {
         guard let probe = UploadProbe.forDestination(machine) else {
             return UploadReport(summary: "Local folder", files: [])
         }
-        return try UploadMonitor(machine: machine, work: settings.workRoot, probe: probe)
+        return try UploadMonitor(machine: machine, work: settings.workRoot, probe: probe, archivesOnly: settings.directSync != nil)
             .check(result, update: update, retry: retry)
     }
 }

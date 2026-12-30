@@ -106,6 +106,7 @@ struct UploadMonitor {
     let machine: URL
     let work: URL
     let probe: UploadProbe
+    var archivesOnly = false
     private static let delay: TimeInterval = 30 * 60
 
     private struct Record: Codable {
@@ -142,9 +143,10 @@ struct UploadMonitor {
                 if UploadRepair.managed(path) { paths.insert(path) }
             }
         }
-        for file in [result.latestURL, result.dailyURL, result.generationURL].compactMap({ $0 }) {
+        for file in [result.latestURL, result.dailyURL, archivesOnly ? nil : result.generationURL].compactMap({ $0 }) {
             paths.insert(file.pathComponents.suffix(3).joined(separator: "/"))
         }
+        if archivesOnly { return (paths, unreadable) }
         for url in try children("Exchange/Generations") where url.pathExtension == "json" {
             paths.insert("Exchange/Generations/" + url.lastPathComponent)
             guard let manifest = SyncGenerationLayout.read(url, machine: machine) else {
@@ -279,7 +281,8 @@ struct UploadMonitor {
                 return try check(result, now: now, update: false)
             }
         }
-        let summary = files.isEmpty ? "iCloud uploads confirmed" : "iCloud · \(files.count) awaiting confirmation"
+        let service = archivesOnly ? "iCloud backups" : "iCloud"
+        let summary = files.isEmpty ? (archivesOnly ? "iCloud backups confirmed" : "iCloud uploads confirmed") : "\(service) · \(files.count) awaiting confirmation"
         return UploadReport(summary: summary, files: files)
     }
 }

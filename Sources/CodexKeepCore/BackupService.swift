@@ -96,7 +96,8 @@ public final class BackupService {
             throw BackupServiceError.unableToPublishBackup(manifest.warnings.joined(separator: "\n"))
         }
         let publication = try publishSyncGeneration(
-            in: machineRoot, from: coreURL, manifest: manifest, now: now,
+            in: settings.exchangeRoot.appendingPathComponent(Machine.currentName()), from: coreURL,
+            manifest: manifest, now: now, migrationSource: settings.directSync == nil ? nil : machineRoot,
             selection: selection, approvals: settings.approvedGrowth
         )
         result.growthReviews = publication.holds
@@ -198,7 +199,7 @@ public final class BackupService {
         from stagingURL: URL,
         manifest: BackupManifest,
         now: Date,
-        selection: SyncSelection,
+        migrationSource: URL?, selection: SyncSelection,
         approvals: [String: String]
     ) throws -> (url: URL, holds: [GrowthReview]) {
         let generationsURL = SyncGenerationLayout.generationsURL(in: machineRoot)
@@ -214,14 +215,20 @@ public final class BackupService {
             return try? decoder.decode(BackupManifest.self, from: data)
         }
         let candidates = manifest.files.filter { selection.contains($0.backupRelativePath) }
-        let holds = GrowthReview.holds(candidates, previous: previous?.files ?? [], approvals: approvals)
+        // Carry forward only the growth baseline. Never use the cloud generation as a direct publication.
+        let baseline = previous ?? migrationSource.flatMap { source -> BackupManifest? in
+            guard let check = CheckIn.read(source), check.generation == (check.generation as NSString).lastPathComponent else { return nil }
+            return SyncGenerationLayout.read(SyncGenerationLayout.generationsURL(in: source)
+                .appendingPathComponent(check.generation), machine: source)
+        }
+        let holds = GrowthReview.holds(candidates, previous: baseline?.files ?? [], approvals: approvals)
         let held = Set(holds.map(\.id))
         let syncableFiles = candidates.filter { !held.contains(GrowthReview.group($0.backupRelativePath)) }
         for file in syncableFiles {
             try publishSyncBlob(
                 for: file,
                 from: stagingURL,
-                blobsURL: blobsURL
+                blobsURL: blobsURL, verifyLocal: migrationSource != nil
             )
         }
 
@@ -273,10 +280,14 @@ public final class BackupService {
     private func publishSyncBlob(
         for file: BackupManifestFile,
         from stagingURL: URL,
-        blobsURL: URL
+        blobsURL: URL, verifyLocal: Bool
     ) throws {
         let destinationURL = SyncGenerationLayout.blobURL(for: file.sha256, in: blobsURL)
         if fileManager.fileExists(atPath: destinationURL.path) {
+            guard verifyLocal,
+                try Self.sha256(for: destinationURL) != file.sha256 else { return }
+            let source = stagingURL.appendingRelativePath(file.backupRelativePath)
+            try Data(contentsOf: source).write(to: destinationURL, options: .atomic)
             return
         }
 
@@ -296,7 +307,7 @@ public final class BackupService {
         }
     }
 
-    private func pruneSyncGenerations(in generationsURL: URL, blobsURL: URL) throws {
+    func pruneSyncGenerations(in generationsURL: URL, blobsURL: URL) throws {
         let generationURLs = try fileManager.contentsOfDirectory(
             at: generationsURL,
             includingPropertiesForKeys: [.isRegularFileKey],

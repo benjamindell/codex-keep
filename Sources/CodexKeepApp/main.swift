@@ -1265,6 +1265,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backupResult = try backupService.runBackup(settings: workingSettings)
         }
 
+        if workingSettings.directSync != nil {
+            try CheckIn.publish(settings: workingSettings, result: backupResult)
+            do {
+                if let message = try DirectSync.connect(settings: workingSettings) { logBackupPhase(message) }
+            } catch {
+                logBackupPhase("Direct sync unavailable. Will retry at the next check. \(error)")
+            }
+        }
         var peerSyncResult: PeerSyncApplyResult?
         if workingSettings.automaticallySyncTrustedMachines,
            !workingSettings.trustedMachineNames.isEmpty {
@@ -1930,6 +1938,12 @@ private struct ManageAutomationsView: View {
     private func formattedByteCount(_ byteCount: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)
     }
+}
+
+// A disconnected peer must not terminate the menu bar app while it writes to SSH.
+signal(SIGPIPE, SIG_IGN)
+if CommandLine.arguments.dropFirst().first == "--direct-exchange" {
+    do { try DirectSync.respond(); exit(0) } catch { exit(1) }
 }
 
 let app = NSApplication.shared

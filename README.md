@@ -45,6 +45,21 @@ Codex Keep shows a checklist before it writes files. Repository restores list in
 - New and changed items are selected by default; unchanged items are left unchecked.
 - A restore safety snapshot of the selected local items is written under `Restore Safety` before anything is replaced.
 
+## Direct sync over Tailscale
+
+One pair of trusted Macs can use an existing SSH connection over Tailscale for live sync. Daily archives and explicit automation moves still use the configured backup folder. Leave direct sync unconfigured to keep using the shared folder for everything.
+
+The initiating Mac connects every five minutes. Its peer runs the installed app in exchange mode over SSH. Both exchange only their current sync selections, using the same conflict review, safety snapshots and deletion rules as shared-folder sync. The first exchange copies the selected content. Each later exchange reuses verified files and requests missing or damaged ones. Both Macs need to be awake and reachable. Allow a further five-minute check for the receiving app to apply a change.
+
+### Pairing
+
+1. Install the same release in `/Applications/Codex Keep.app` on both Macs. Confirm mutual trust, check the Sync column in Backups & Restore on each Mac and quit Keep before editing its settings. Both Macs must use the same short username.
+2. On the initiating Mac, confirm non-interactive SSH access to the peer's Tailscale IPv4 address. Save its independently verified host key in `~/Library/Application Support/Codex Keep/direct_hosts` in OpenSSH known_hosts format. Keep requires an exact address match and does not learn keys on first use.
+3. Save a local copy of each Mac's `~/Library/Application Support/Codex Keep/settings.json`. In that file add a `directSync` object on each Mac. Set `peer` to the other Mac's trusted Keep machine name, `address` to its Tailscale IPv4 address and `initiates` to true on one Mac and false on the other. Keep uses only this pair in direct mode.
+4. Launch Keep on the receiving Mac first. Check Machines & Sync for the peer's check-in, then verify an actual file on both Macs. The initiating Mac logs transfer counts in `~/Library/Logs/Codex Keep/last-run.log`. Turning off automatic sync stops automatic application. Remove trust to stop the exchange.
+
+With iCloud as the backup destination, direct generations and peer check-ins live in the app's private Local directory under Direct. The iCloud upload indicator covers ZIPs only. Keep leaves the old Exchange folders in place and never uses them as a fallback. Before switching back to shared-folder sync, preserve both machines' current files, pause automatic application on both and reconcile changes against the shared copies. Remove `directSync` on both Macs while Keep is closed, then review before re-enabling automatic sync.
+
 ## Syncing trusted Macs
 
 Use `Settings > Machines & Sync` to choose which other Codex Keep machine folders this Mac should trust. Then use `Review…` to inspect file-level differences from those machines.
