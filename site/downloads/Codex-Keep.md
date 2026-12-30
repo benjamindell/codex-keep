@@ -1,7 +1,7 @@
-# Codex Keep 0.2.8
+# Codex Keep 0.2.9
 
-Codex Keep can now detect a stalled iCloud sync while your Mac is still indexing files and cleaning up old deletions.
+Paired Macs can now sync selected files directly over Tailscale while daily ZIP backups stay in your backup folder.
 
-- Keep recognises more cases where Apple rejects an upload or download.
-- It checks the iCloud Drive process directly before requesting a restart.
-- Recovery still waits for two hours without sync progress, respects Apple’s retry delay and allows one restart per Mac every 12 hours.
+- Keep checks every five minutes and transfers only missing or damaged content.
+- An interrupted transfer leaves the last complete version available.
+- Keep checks for local edits again before applying incoming updates.
